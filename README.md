@@ -135,6 +135,7 @@ DuckDB databases can be transferred between different operating systems, and sho
 
 The `computeBackend` setting controls whether historical scanning uses GPU or CPU. Valid values are `AUTO` (default), `GPU`, and `CPU`.
 In `AUTO` mode, the GPU is used if one is detected, otherwise the CPU is used.
+In `GPU` mode, Frigate does not start if no GPU is detected.
 Set to `CPU` to force CPU-only scanning.
 With CPU-only scanning, `dbThreads` can be used to limit the number of DuckDB threads and reduce CPU load.
 The `memoryLimit` setting caps DuckDB's memory usage (e.g. `"8GB"`, `"1024MB"`). DuckDB's default is 80% of system RAM.

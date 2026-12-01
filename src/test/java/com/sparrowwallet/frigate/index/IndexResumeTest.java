@@ -6,6 +6,7 @@ import com.sparrowwallet.drongo.protocol.Sha256Hash;
 import com.sparrowwallet.drongo.protocol.Transaction;
 import com.sparrowwallet.drongo.silentpayments.SilentPaymentScanAddress;
 import com.sparrowwallet.drongo.wallet.BlockTransaction;
+import com.sparrowwallet.frigate.ConfigurationException;
 import com.sparrowwallet.frigate.Frigate;
 import com.sparrowwallet.frigate.SubscriptionStatus;
 import com.sparrowwallet.frigate.electrum.SilentPaymentsNotification;
@@ -20,6 +21,9 @@ import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.math.BigInteger;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -107,6 +111,21 @@ public class IndexResumeTest {
         assertThrows(IllegalStateException.class, () -> index.getHistoryAsync(address, subscription, START_HEIGHT, null, null, statusRef, () -> false, false));
         assertTrue(index.getHistoryAsync(address, subscription, START_HEIGHT, null, null, statusRef, () -> true, false).isEmpty());
         Reference.reachabilityFence(status);
+    }
+
+    @Test
+    public void gpuBackendWithoutGpuIsRejected() throws Exception {
+        //stands in for the extension's function on a machine without a GPU
+        try(Connection connection = DriverManager.getConnection(Config.get().getDatabase().getUrl()); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE MACRO ufsecp_backend() AS 'cpu'");
+        }
+
+        Config.get().getScan().setComputeBackend("GPU");
+        ConfigurationException e = assertThrows(ConfigurationException.class, () -> new Index(START_HEIGHT, false, 1000));
+        assertTrue(e.getMessage().startsWith("No GPU detected"), e.getMessage());
+
+        Config.get().getScan().setComputeBackend("AUTO");
+        new Index(START_HEIGHT, false, 1000).close();
     }
 
     private static class SubscribedStatus implements SubscriptionStatus {

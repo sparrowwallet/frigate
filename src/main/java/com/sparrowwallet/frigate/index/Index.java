@@ -136,23 +136,26 @@ public class Index {
             return;
         }
 
+        String backend;
         try {
-            String backend = dbManager.executeRead(connection -> {
+            backend = dbManager.executeRead(connection -> {
                 try(Statement stmt = connection.createStatement(); ResultSet rs = stmt.executeQuery("SELECT ufsecp_backend()")) {
                     return rs.next() ? rs.getString(1) : "unknown";
                 }
             });
-
-            if(backend.startsWith("cpu")) {
-                if(computeBackend == ComputeBackend.GPU) {
-                    throw new ConfigurationException("No GPU detected, but \"computeBackend\" is set to \"GPU\". Set to \"AUTO\" or \"CPU\", or install a supported GPU.");
-                }
-                log.info("Using CPU backend for scanning (no GPU detected)");
-            } else {
-                log.info("Using {} backend for scanning", backend);
-            }
         } catch(Exception e) {
             log.warn("Could not detect GPU backend", e);
+            return;
+        }
+
+        if(backend.startsWith("cpu")) {
+            if(computeBackend == ComputeBackend.GPU) {
+                dbManager.close();
+                throw new ConfigurationException("No GPU detected, but \"computeBackend\" is set to \"GPU\". Set to \"AUTO\" or \"CPU\", or install a supported GPU.");
+            }
+            log.info("Using CPU backend for scanning (no GPU detected)");
+        } else {
+            log.info("Using {} backend for scanning", backend);
         }
     }
 
