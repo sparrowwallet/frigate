@@ -77,13 +77,27 @@ public class IndexQuerier {
             long startMillis = isHistorical ? System.currentTimeMillis() : 0L;
             try {
                 SilentPaymentsSubscription notificationSubscription = new SilentPaymentsSubscription(scanAddress.toString(), subscription.getLabels().toArray(new Integer[0]), subscription.getStartHeight());
+                if(isHistorical) {
+                    subscription.beginHistoricalScan(endHeight, cancelled);
+                }
                 long blocksStartNanos = System.nanoTime();
-                List<SilentPaymentsTxEntry> history = blocksIndex.getHistoryAsync(scanAddress, notificationSubscription, startHeight, endHeight, null, subscriptionStatusRef, cancelled, isHistorical);
+                List<SilentPaymentsTxEntry> history = new ArrayList<>(
+                        queryBlocks(scanAddress, startHeight, endHeight, subscriptionStatusRef, notificationSubscription, cancelled, isHistorical));
                 if(!isHistorical) {
                     logSlowBlockScan(startHeight, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - blocksStartNanos));
                 }
-                List<SilentPaymentsTxEntry> mempoolHistory = getMempoolHistory(scanAddress, null, subscriptionStatusRef, notificationSubscription, cancelled);
-                history.addAll(mempoolHistory);
+                if(isHistorical) {
+                    subscription.beginHistoricalMempoolScan(cancelled);
+                }
+                try {
+                    history.addAll(getMempoolHistory(scanAddress, null, subscriptionStatusRef, notificationSubscription, cancelled));
+                } catch(Throwable t) {
+                    if(isHistorical) {
+                        throw t;
+                    }
+                    //the transactions found in the new blocks can still be sent
+                    log.error("Mempool scan failed for " + scanAddress, t);
+                }
                 long scanDurationMillis = isHistorical ? System.currentTimeMillis() - startMillis : 0L;
 
                 boolean wasCancelled = cancelled.getAsBoolean();
@@ -91,13 +105,16 @@ public class IndexQuerier {
                     SubscriptionStatus.notifySilentPayments(subscriptionStatusRef, new SilentPaymentsNotification(notificationSubscription, PROGRESS_COMPLETE, new ArrayList<>(history)));
                 }
                 if(!wasCancelled && isHistorical) {
-                    subscription.markHistoricalComplete();
+                    scanHeldUpdates(scanAddress, subscription, subscriptionStatusRef, notificationSubscription, cancelled);
                     if(metrics != null) {
                         metrics.record(history.size(), scanDurationMillis);
                     }
                 }
             } catch(Throwable t) {
                 log.error("History scan task failed for " + scanAddress + " (start=" + startHeight + ", end=" + endHeight + ", isHistorical=" + isHistorical + ")", t);
+                if(isHistorical && !cancelled.getAsBoolean()) {
+                    disconnect(subscriptionStatusRef);
+                }
             }
         });
     }
@@ -119,6 +136,39 @@ public class IndexQuerier {
     }
 
     /**
+     * Scans the live updates held during a historical scan, which is complete once there are no more of them. These scans are not logged
+     * if slow, as the heights they start from differ between subscriptions.
+     */
+    private void scanHeldUpdates(SilentPaymentScanAddress scanAddress, SilentPaymentAddressSubscription subscription, WeakReference<SubscriptionStatus> subscriptionStatusRef,
+                                 SilentPaymentsSubscription notificationSubscription, BooleanSupplier cancelled) {
+        SilentPaymentAddressSubscription.HeldUpdates held;
+        while((held = subscription.takeHeldUpdatesOrComplete(cancelled)) != null) {
+            List<SilentPaymentsTxEntry> history = new ArrayList<>();
+            if(held.fromBlockHeight() != null) {
+                //the historical scan may already have sent transactions from the first of these blocks
+                int fromBlockHeight = Math.max(held.fromBlockHeight(), subscription.getHighestBlockHeight() + 1);
+                history.addAll(queryBlocks(scanAddress, fromBlockHeight, null, subscriptionStatusRef, notificationSubscription, cancelled, false));
+            }
+            history.addAll(getMempoolHistory(scanAddress, held.mempoolTxids(), subscriptionStatusRef, notificationSubscription, cancelled));
+
+            if(!cancelled.getAsBoolean() && !history.isEmpty()) {
+                SubscriptionStatus.notifySilentPayments(subscriptionStatusRef, new SilentPaymentsNotification(notificationSubscription, PROGRESS_COMPLETE, history));
+            }
+        }
+    }
+
+    /**
+     * Disconnects the session that requested a failed historical scan, if it is still alive. The client cannot be told that the scan failed,
+     * so this has it reconnect and subscribe again, rather than leaving it without the results or telling it that they are complete.
+     */
+    private static void disconnect(WeakReference<SubscriptionStatus> subscriptionStatusRef) {
+        SubscriptionStatus subscriptionStatus = subscriptionStatusRef.get();
+        if(subscriptionStatus != null) {
+            subscriptionStatus.disconnect();
+        }
+    }
+
+    /**
      * Warns of a scan of new blocks that took far longer than their rows should, at most once per start height: every subscription
      * scans the same blocks, and a line per subscription would reveal how many there are.
      */
@@ -129,12 +179,22 @@ public class IndexQuerier {
     }
 
     private List<SilentPaymentsTxEntry> getMempoolHistory(SilentPaymentScanAddress scanAddress, Set<Sha256Hash> mempoolTxids, WeakReference<SubscriptionStatus> subscriptionStatusRef, SilentPaymentsSubscription notificationSubscription, BooleanSupplier cancelled) {
-        List<SilentPaymentsTxEntry> mempoolHistory = mempoolIndex.getHistoryAsync(scanAddress, notificationSubscription, null, null, mempoolTxids, subscriptionStatusRef, cancelled, false);
+        List<SilentPaymentsTxEntry> mempoolHistory = queryMempool(scanAddress, mempoolTxids, subscriptionStatusRef, notificationSubscription, cancelled);
         SubscriptionStatus subscriptionStatus = subscriptionStatusRef.get();
         if(subscriptionStatus != null && subscriptionStatus.getSilentPaymentsMempoolTxids(scanAddress.toString()) != null) {
             mempoolHistory.removeIf(txEntry -> subscriptionStatus.getSilentPaymentsMempoolTxids(scanAddress.toString()).contains(Sha256Hash.wrap(txEntry.tx_hash)));
         }
 
         return mempoolHistory;
+    }
+
+    List<SilentPaymentsTxEntry> queryBlocks(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, WeakReference<SubscriptionStatus> subscriptionStatusRef,
+                                            SilentPaymentsSubscription notificationSubscription, BooleanSupplier cancelled, boolean isHistorical) {
+        return blocksIndex.getHistoryAsync(scanAddress, notificationSubscription, startHeight, endHeight, null, subscriptionStatusRef, cancelled, isHistorical);
+    }
+
+    List<SilentPaymentsTxEntry> queryMempool(SilentPaymentScanAddress scanAddress, Set<Sha256Hash> mempoolTxids, WeakReference<SubscriptionStatus> subscriptionStatusRef,
+                                             SilentPaymentsSubscription notificationSubscription, BooleanSupplier cancelled) {
+        return mempoolIndex.getHistoryAsync(scanAddress, notificationSubscription, null, null, mempoolTxids, subscriptionStatusRef, cancelled, false);
     }
 }

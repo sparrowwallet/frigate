@@ -387,6 +387,10 @@ public class Index {
         }
     }
 
+    /**
+     * @return the transactions found that have not already been sent, or an empty list if the scan was cancelled
+     * @throws IllegalStateException if the scan failed
+     */
     public List<SilentPaymentsTxEntry> getHistoryAsync(SilentPaymentScanAddress scanAddress, SilentPaymentsSubscription subscription, Integer startHeight, Integer endHeight, Set<Sha256Hash> mempoolTxids, WeakReference<SubscriptionStatus> subscriptionStatusRef, BooleanSupplier cancelled, boolean isHistorical) {
         if(mempoolTxids != null && mempoolTxids.isEmpty()) {
             return Collections.emptyList();
@@ -453,16 +457,12 @@ public class Index {
 
                 return true;
             });
-        } catch(SQLTimeoutException e) {
-            if(e.getMessage().startsWith("INTERRUPT Error")) {
-                log.debug("Query cancelled", e);
-            } else {
-                log.error("Query timeout", e);
-            }
-            return Collections.emptyList();
         } catch(Exception e) {
-            log.error("Error scanning index", e);
-            return Collections.emptyList();
+            if(isUnsubscribed(scanAddress, subscriptionStatusRef) || cancelled.getAsBoolean()) {
+                log.debug("Query cancelled", e);
+                return Collections.emptyList();
+            }
+            throw new IllegalStateException("Error scanning index", e);
         }
 
         if(isUnsubscribed(scanAddress, subscriptionStatusRef) || cancelled.getAsBoolean()) {

@@ -8,7 +8,10 @@ import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.crypto.ECKey;
+import com.sparrowwallet.drongo.protocol.Sha256Hash;
 import com.sparrowwallet.drongo.silentpayments.SilentPaymentScanAddress;
+import com.sparrowwallet.frigate.index.SilentPaymentsBlocksIndexUpdate;
+import com.sparrowwallet.frigate.index.SilentPaymentsMempoolIndexAdded;
 import com.sparrowwallet.frigate.io.Config;
 import com.sparrowwallet.frigate.io.SslUtil;
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import java.io.File;
@@ -285,6 +290,42 @@ public class RequestHandlerTest {
         assertTrue(indexQuerier.scans.isEmpty());
     }
 
+    @Test
+    public void liveUpdatesAreHeldUntilHistoricalScanCompletes() throws Exception {
+        connect(false, 0);
+        SilentPaymentAddressSubscription subscription = handler.subscribeSilentPaymentsAddress(scanAddress(), Set.of(0), 100);
+        subscription.setActive(true);
+        Set<Sha256Hash> txids = Set.of(Sha256Hash.of(new byte[] {1}));
+        BooleanSupplier cancelled = subscription.captureScanCancellation();
+
+        subscription.beginHistoricalMempoolScan(cancelled);
+        handler.silentPaymentsBlocksIndexUpdate(new SilentPaymentsBlocksIndexUpdate(201, 201, 1));
+        handler.silentPaymentsBlocksIndexUpdate(new SilentPaymentsBlocksIndexUpdate(202, 202, 1));
+        handler.silentPaymentsMempoolIndexAdded(new SilentPaymentsMempoolIndexAdded(txids));
+        assertTrue(indexQuerier.scans.isEmpty());
+        assertEquals(0, indexQuerier.mempoolScans.get());
+
+        assertEquals(new SilentPaymentAddressSubscription.HeldUpdates(201, txids), subscription.takeHeldUpdatesOrComplete(cancelled));
+        assertFalse(subscription.isHistoricalComplete());
+        assertNull(subscription.takeHeldUpdatesOrComplete(cancelled));
+        assertTrue(subscription.isHistoricalComplete());
+
+        handler.silentPaymentsBlocksIndexUpdate(new SilentPaymentsBlocksIndexUpdate(203, 203, 1));
+        handler.silentPaymentsMempoolIndexAdded(new SilentPaymentsMempoolIndexAdded(txids));
+        assertEquals(1, indexQuerier.scans.size());
+        assertEquals(203, indexQuerier.scans.getFirst().startHeight());
+        assertEquals(1, indexQuerier.mempoolScans.get());
+    }
+
+    @Test
+    public void disconnectEndsSession() throws Exception {
+        connect(false, 0);
+        handler.disconnect();
+        assertTrue(handlerThread.join(Duration.ofSeconds(5)));
+        assertFalse(handler.isConnected());
+        assertTrue(client.awaitDisconnect(5, TimeUnit.SECONDS));
+    }
+
     private static String silentPaymentsRequest(String id, String params) {
         return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"blockchain.silentpayments.subscribe\",\"params\":" + params + "}";
     }
@@ -416,6 +457,7 @@ public class RequestHandlerTest {
     /** Records history scans instead of querying an index. */
     private static class RecordingIndexQuerier extends com.sparrowwallet.frigate.index.IndexQuerier {
         private final List<Scan> scans = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final AtomicInteger mempoolScans = new AtomicInteger();
 
         RecordingIndexQuerier() {
             super(null, null);
@@ -425,6 +467,12 @@ public class RequestHandlerTest {
         public void startHistoryScan(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, SilentPaymentAddressSubscription subscription,
                                      java.lang.ref.WeakReference<com.sparrowwallet.frigate.SubscriptionStatus> subscriptionStatusRef, boolean isHistorical) {
             scans.add(new Scan(startHeight, subscription));
+        }
+
+        @Override
+        public void startMempoolScan(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, Set<Sha256Hash> mempoolTxids, SilentPaymentAddressSubscription subscription,
+                                     java.lang.ref.WeakReference<com.sparrowwallet.frigate.SubscriptionStatus> subscriptionStatusRef) {
+            mempoolScans.incrementAndGet();
         }
 
         record Scan(Integer startHeight, SilentPaymentAddressSubscription subscription) {}

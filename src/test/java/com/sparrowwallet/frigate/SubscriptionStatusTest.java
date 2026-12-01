@@ -60,5 +60,8 @@ public class SubscriptionStatusTest {
             received.add(notification);
             throw new IllegalStateException("delivery failed");
         }
+
+        @Override
+        public void disconnect() {}
     }
 }

@@ -109,7 +109,7 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
             return null;
         });
         this.notifier = new AsyncNotifier("ElectrumNotify-" + System.identityHashCode(this), Config.get().getLimits().getNotificationQueueSize(), scriptHashSubscriptions,
-                notificationService::notifyScriptHash, this::disconnectSlowConsumer);
+                notificationService::notifyScriptHash, this::disconnect);
         if(backendTransport != null) {
             BackendSession.Settings settings = new BackendSession.Settings(BackendSession.INITIAL_BACKOFF_MILLIS,
                     TimeUnit.SECONDS.toMillis(serverConfig.getBackendReconnectMaxBackoffSeconds()), TimeUnit.SECONDS.toMillis(serverConfig.getBackendPingIntervalSeconds()));
@@ -606,11 +606,13 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
     }
 
     /**
-     * Called on whichever thread produced the overflowing notification (the headers dispatcher, a scan, or the backend reader),
-     * so the close runs on its own thread and can never block the producer. Closing the socket unblocks the request thread's
+     * Disconnects a client that has fallen too far behind, or whose historical scan has failed. Called on whichever thread produced the
+     * overflowing notification (the headers dispatcher, a scan, or the backend reader) or ran the failed scan, so the close runs on its
+     * own thread and can never block it. Closing the socket unblocks the request thread's
      * read, whose finally block then tears down the session.
      */
-    private void disconnectSlowConsumer() {
+    @Override
+    public void disconnect() {
         Thread.ofVirtual().name("ElectrumDisconnect-" + System.identityHashCode(this)).start(() -> closeClientSocket(true));
     }
 
@@ -650,7 +652,8 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
     @Subscribe
     public void silentPaymentsBlocksIndexUpdate(SilentPaymentsBlocksIndexUpdate update) {
         for(SilentPaymentAddressSubscription subscription : silentPaymentsAddressesSubscribed.values()) {
-            if(subscription.isActive() && !subscription.isPendingHistoricalRescan() && update.fromBlockHeight() > subscription.getHighestBlockHeight()) {
+            if(subscription.isActive() && !subscription.isPendingHistoricalRescan() && update.fromBlockHeight() > subscription.getHighestBlockHeight()
+                    && !subscription.holdBlocksUpdate(update.fromBlockHeight())) {
                 electrumServerService.getIndexQuerier().startHistoryScan(subscription.getAddress(), update.fromBlockHeight(), null, subscription, new WeakReference<>(this), false);
             }
         }
@@ -659,7 +662,7 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
     @Subscribe
     public void silentPaymentsMempoolIndexAdded(SilentPaymentsMempoolIndexAdded added) {
         for(SilentPaymentAddressSubscription subscription : silentPaymentsAddressesSubscribed.values()) {
-            if(subscription.isActive()) {
+            if(subscription.isActive() && !subscription.holdMempoolUpdate(added.getTxids())) {
                 electrumServerService.getIndexQuerier().startMempoolScan(subscription.getAddress(), null, null, added.getTxids(), subscription, new WeakReference<>(this));
             }
         }

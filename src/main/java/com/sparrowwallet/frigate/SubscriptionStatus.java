@@ -14,6 +14,7 @@ public interface SubscriptionStatus {
     boolean isSilentPaymentsAddressSubscribed(String silentPaymentsAddress);
     Set<Sha256Hash> getSilentPaymentsMempoolTxids(String silentPaymentsAddress);
     void notifySilentPayments(SilentPaymentsNotification notification);
+    void disconnect();
 
     /**
      * Delivers a silent payments notification directly to the session that requested the scan, if it is still alive.

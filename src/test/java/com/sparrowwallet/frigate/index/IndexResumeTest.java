@@ -1,19 +1,28 @@
 package com.sparrowwallet.frigate.index;
 
 import com.google.common.eventbus.Subscribe;
+import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.protocol.Sha256Hash;
 import com.sparrowwallet.drongo.protocol.Transaction;
+import com.sparrowwallet.drongo.silentpayments.SilentPaymentScanAddress;
 import com.sparrowwallet.drongo.wallet.BlockTransaction;
 import com.sparrowwallet.frigate.Frigate;
+import com.sparrowwallet.frigate.SubscriptionStatus;
+import com.sparrowwallet.frigate.electrum.SilentPaymentsNotification;
+import com.sparrowwallet.frigate.electrum.SilentPaymentsSubscription;
 import com.sparrowwallet.frigate.io.Config;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.ref.Reference;
+import java.lang.ref.WeakReference;
+import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -21,6 +30,9 @@ import static org.junit.jupiter.api.Assertions.*;
 public class IndexResumeTest {
     private static final int START_HEIGHT = 709632;
 
+    //shared by the tests, as the path of the extension extracted under it is cached
+    @TempDir
+    static Path home;
     @TempDir
     Path tempDir;
 
@@ -31,7 +43,7 @@ public class IndexResumeTest {
     public void setUp() {
         //the index extracts the scanning extension under Frigate's home, so keep it out of the real one
         previousHome = System.getProperty(Frigate.APP_HOME_PROPERTY);
-        System.setProperty(Frigate.APP_HOME_PROPERTY, tempDir.resolve("home").toString());
+        System.setProperty(Frigate.APP_HOME_PROPERTY, home.toString());
         Config config = new Config();
         config.getDatabase().setUrl("jdbc:duckdb:" + tempDir.resolve("frigate.duckdb"));
         Config.setInstance(config);
@@ -79,5 +91,54 @@ public class IndexResumeTest {
         assertEquals(1, updates.size());
         assertEquals(969303, updates.getFirst().fromBlockHeight());
         assertEquals(969303, updates.getFirst().toBlockHeight());
+    }
+
+    @Test
+    public void failedScanThrowsUnlessCancelled() {
+        SilentPaymentScanAddress address = SilentPaymentScanAddress.from(ECKey.fromPrivate(BigInteger.TWO), ECKey.fromPublicOnly(ECKey.fromPrivate(BigInteger.TEN)));
+        SilentPaymentsSubscription subscription = new SilentPaymentsSubscription(address.toString(), new Integer[] {0}, START_HEIGHT);
+        SubscriptionStatus status = new SubscribedStatus();
+        WeakReference<SubscriptionStatus> statusRef = new WeakReference<>(status);
+        Index index = new Index(START_HEIGHT, false, 1000);
+        assertTrue(index.getHistoryAsync(address, subscription, START_HEIGHT, null, null, statusRef, () -> false, false).isEmpty());
+
+        //reads fail once the index is closed
+        index.close();
+        assertThrows(IllegalStateException.class, () -> index.getHistoryAsync(address, subscription, START_HEIGHT, null, null, statusRef, () -> false, false));
+        assertTrue(index.getHistoryAsync(address, subscription, START_HEIGHT, null, null, statusRef, () -> true, false).isEmpty());
+        Reference.reachabilityFence(status);
+    }
+
+    private static class SubscribedStatus implements SubscriptionStatus {
+        @Override
+        public boolean isConnected() {
+            return true;
+        }
+
+        @Override
+        public boolean isHeadersSubscribed() {
+            return false;
+        }
+
+        @Override
+        public boolean isScriptHashSubscribed(String scriptHash) {
+            return false;
+        }
+
+        @Override
+        public boolean isSilentPaymentsAddressSubscribed(String silentPaymentsAddress) {
+            return true;
+        }
+
+        @Override
+        public Set<Sha256Hash> getSilentPaymentsMempoolTxids(String silentPaymentsAddress) {
+            return Set.of();
+        }
+
+        @Override
+        public void notifySilentPayments(SilentPaymentsNotification notification) {}
+
+        @Override
+        public void disconnect() {}
     }
 }
