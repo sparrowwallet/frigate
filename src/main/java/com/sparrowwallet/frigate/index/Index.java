@@ -40,6 +40,7 @@ public class Index {
     public static final int HISTORY_PAGE_SIZE = 100;
     //only a completed scan may report a progress of 1.0
     private static final double MAX_POLLED_PROGRESS = 0.999d;
+    private static final long CANCEL_POLL_MILLIS = 500;
 
     private static final String AUDIT_SCAN_KEY_ENV = "FRIGATE_AUDIT_SCAN_KEY";
     private static final String AUDIT_SPEND_KEY_ENV = "FRIGATE_AUDIT_SPEND_KEY";
@@ -412,12 +413,20 @@ public class Index {
                     bindParameters(statement, scanAddress, subscription, startHeight, endHeight, mempoolTxids, isHistorical, totalRows);
 
                     if(isHistorical) {
-                        try(ScheduledThreadPoolExecutor queryProgressExecutor = new ScheduledThreadPoolExecutor(1, PROGRESS_THREAD_FACTORY)) {
+                        try(ScheduledThreadPoolExecutor queryProgressExecutor = new ScheduledThreadPoolExecutor(2, PROGRESS_THREAD_FACTORY)) {
+                            //apart from the progress poll, which can be held up by a queued writer, and repeated, as a cancel before the query starts is lost
+                            queryProgressExecutor.scheduleWithFixedDelay(() -> {
+                                try {
+                                    if(dbManager.isShutdown() || isUnsubscribed(scanAddress, subscriptionStatusRef) || cancelled.getAsBoolean()) {
+                                        statement.cancel();
+                                    }
+                                } catch(Exception e) {
+                                    log.error("Error cancelling query", e);
+                                }
+                            }, CANCEL_POLL_MILLIS, CANCEL_POLL_MILLIS, TimeUnit.MILLISECONDS);
                             queryProgressExecutor.scheduleAtFixedRate(() -> {
                                 try {
                                     if(queryProgressExecutor.isShutdown() || dbManager.isShutdown() || isUnsubscribed(scanAddress, subscriptionStatusRef) || cancelled.getAsBoolean()) {
-                                        statement.cancel();
-                                        queryProgressExecutor.shutdownNow();
                                         return;
                                     }
 
