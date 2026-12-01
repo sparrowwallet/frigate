@@ -26,6 +26,7 @@ public class LimitsConfigTest {
         assertEquals(Config.LimitsConfig.DEFAULT_MAX_SUBSCRIPTIONS_PER_IP, limits.getMaxSubscriptionsPerIp());
         assertEquals(Config.LimitsConfig.DEFAULT_MAX_SUBSCRIPTIONS, limits.getMaxSubscriptions());
         assertEquals(Config.LimitsConfig.DEFAULT_NOTIFICATION_QUEUE_SIZE, limits.getNotificationQueueSize());
+        assertEquals(Config.LimitsConfig.DEFAULT_MAX_SCANS_PER_IP, limits.getMaxScansPerIp());
         assertEquals(Config.LimitsConfig.DEFAULT_SILENT_PAYMENTS_SUBSCRIBE_BURST, limits.getSilentPaymentsSubscribeBurst());
         assertEquals(Config.LimitsConfig.DEFAULT_SILENT_PAYMENTS_SUBSCRIBE_INTERVAL_SECONDS, limits.getSilentPaymentsSubscribeIntervalSeconds());
     }
@@ -49,6 +50,7 @@ public class LimitsConfigTest {
                 maxSubscriptionsPerIp = 1500
                 maxSubscriptions = 5000000000
                 notificationQueueSize = 20
+                maxScansPerIp = 5
                 silentPaymentsSubscribeBurst = 40
                 silentPaymentsSubscribeIntervalSeconds = 4
                 """);
@@ -62,6 +64,7 @@ public class LimitsConfigTest {
         assertEquals(1500, limits.getMaxSubscriptionsPerIp());
         assertEquals(5_000_000_000L, limits.getMaxSubscriptions());
         assertEquals(20, limits.getNotificationQueueSize());
+        assertEquals(5, limits.getMaxScansPerIp());
         assertEquals(40, limits.getSilentPaymentsSubscribeBurst());
         assertEquals(4, limits.getSilentPaymentsSubscribeIntervalSeconds());
     }
@@ -79,6 +82,7 @@ public class LimitsConfigTest {
                 maxSubscriptionsPerIp = 0
                 maxSubscriptions = 0
                 notificationQueueSize = 0
+                maxScansPerIp = 0
                 silentPaymentsSubscribeBurst = 0
                 silentPaymentsSubscribeIntervalSeconds = -1
                 """);

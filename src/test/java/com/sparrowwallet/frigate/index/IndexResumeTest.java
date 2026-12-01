@@ -116,6 +116,11 @@ public class IndexResumeTest {
         }
 
         @Override
+        public Object getScanClient() {
+            return this;
+        }
+
+        @Override
         public boolean isHeadersSubscribed() {
             return false;
         }

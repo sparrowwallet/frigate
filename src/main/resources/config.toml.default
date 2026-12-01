@@ -55,6 +55,7 @@ connect = true
 # maxSubscriptions = 10000000          # global scripthash subscription cap
 # notificationQueueSize = 1000         # notifications (headers, silent payments) a client may fall behind before it is disconnected;
 #                                      # raise for clients on slow links receiving very large silent payments scans
+# maxScansPerIp = 2                    # historical silent payments scans a client IP may run at once (of 10 in total); others wait their turn
 # silentPaymentsSubscribeBurst = 10              # silent payments subscribes a session may make at once
 # silentPaymentsSubscribeIntervalSeconds = 10    # then one per interval; subscribes beyond the burst are delayed, never rejected
 # excludedSubnets = ["127.0.0.1/32", "::1/128"]   # clients exempt from per-IP limits, the batch size cap and pacing; add your LAN for a home server

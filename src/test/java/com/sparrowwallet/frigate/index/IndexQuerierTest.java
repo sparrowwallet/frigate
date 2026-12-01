@@ -176,6 +176,35 @@ public class IndexQuerierTest {
         assertTrue(subscription.holdBlocksUpdate(204));
     }
 
+    @Test
+    public void liveScanDoesNotWaitForHistoricalScans() throws Exception {
+        for(int i = 0; i < 20; i++) {
+            querier.startHistoryScan(ADDRESS, 100, null, subscription, statusRef, true);
+        }
+        await(() -> historicalScanCount() == Config.LimitsConfig.DEFAULT_MAX_SCANS_PER_IP);
+
+        querier.startHistoryScan(ADDRESS, 203, null, subscription, statusRef, false);
+        await(() -> querier.queries.contains("blocks 203-null"));
+        assertEquals(Config.LimitsConfig.DEFAULT_MAX_SCANS_PER_IP, historicalScanCount());
+    }
+
+    @Test
+    public void mempoolScanDoesNotWaitForBlocksScans() throws Exception {
+        //scans of blocks can all be held up by a block waiting to be written
+        querier.blockLiveScans = true;
+        for(int i = 0; i < 20; i++) {
+            querier.startHistoryScan(ADDRESS, 203, null, subscription, statusRef, false);
+        }
+        assertTrue(querier.started.await(5, TimeUnit.SECONDS));
+
+        querier.startMempoolScan(ADDRESS, null, null, Set.of(TXID), subscription, statusRef);
+        await(() -> querier.queries.contains("mempool [" + TXID + "]"));
+    }
+
+    private long historicalScanCount() {
+        return querier.queries.stream().filter("blocks 100-null"::equals).count();
+    }
+
     private void startBlockedScan(Integer endHeight) throws InterruptedException {
         querier.startHistoryScan(ADDRESS, 100, endHeight, subscription, statusRef, true);
         assertTrue(querier.started.await(5, TimeUnit.SECONDS));
@@ -195,6 +224,7 @@ public class IndexQuerierTest {
         private final CountDownLatch started = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private volatile Runnable duringMempoolScan = () -> {};
+        private volatile boolean blockLiveScans;
         private volatile Throwable blocksScanError;
         private volatile Throwable mempoolScanError;
         private volatile Throwable heldMempoolScanError;
@@ -207,7 +237,7 @@ public class IndexQuerierTest {
         List<SilentPaymentsTxEntry> queryBlocks(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, WeakReference<SubscriptionStatus> subscriptionStatusRef,
                                                 SilentPaymentsSubscription notificationSubscription, BooleanSupplier cancelled, boolean isHistorical) {
             queries.add("blocks " + startHeight + "-" + endHeight);
-            if(isHistorical) {
+            if(isHistorical || blockLiveScans) {
                 started.countDown();
                 try {
                     release.await();
@@ -256,6 +286,11 @@ public class IndexQuerierTest {
         @Override
         public boolean isConnected() {
             return true;
+        }
+
+        @Override
+        public Object getScanClient() {
+            return this;
         }
 
         @Override

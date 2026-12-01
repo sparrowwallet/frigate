@@ -36,6 +36,11 @@ public class SubscriptionStatusTest {
         }
 
         @Override
+        public Object getScanClient() {
+            return this;
+        }
+
+        @Override
         public boolean isHeadersSubscribed() {
             return false;
         }

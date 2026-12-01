@@ -830,6 +830,7 @@ public class Config {
         public static final int DEFAULT_MAX_SUBSCRIPTIONS_PER_IP = 75_000;
         public static final long DEFAULT_MAX_SUBSCRIPTIONS = 10_000_000;
         public static final int DEFAULT_NOTIFICATION_QUEUE_SIZE = 1_000;
+        public static final int DEFAULT_MAX_SCANS_PER_IP = 2;
         public static final int DEFAULT_SILENT_PAYMENTS_SUBSCRIBE_BURST = 10;
         public static final int DEFAULT_SILENT_PAYMENTS_SUBSCRIBE_INTERVAL_SECONDS = 10;
         public static final List<String> DEFAULT_EXCLUDED_SUBNETS = List.of("127.0.0.1/32", "::1/128");
@@ -843,6 +844,7 @@ public class Config {
         private Integer maxSubscriptionsPerIp;
         private Long maxSubscriptions;
         private Integer notificationQueueSize;
+        private Integer maxScansPerIp;
         private Integer silentPaymentsSubscribeBurst;
         private Integer silentPaymentsSubscribeIntervalSeconds;
         private List<String> excludedSubnets;
@@ -921,6 +923,14 @@ public class Config {
 
         public void setNotificationQueueSize(Integer notificationQueueSize) {
             this.notificationQueueSize = notificationQueueSize;
+        }
+
+        public int getMaxScansPerIp() {
+            return positiveOrDefault(maxScansPerIp, DEFAULT_MAX_SCANS_PER_IP);
+        }
+
+        public void setMaxScansPerIp(Integer maxScansPerIp) {
+            this.maxScansPerIp = maxScansPerIp;
         }
 
         public int getSilentPaymentsSubscribeBurst() {

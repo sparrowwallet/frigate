@@ -335,10 +335,27 @@ public class RequestHandlerTest {
     }
 
     @Test
+    public void scansAreCountedByIpOrBySessionIfExempt() throws Exception {
+        connect(false, 0);
+        assertEquals(new ConnectionGate.IpKey("127.0.0.1", false), handler.getScanClient());
+        RequestHandler first = handler;
+        client.close();
+        listener.close();
+
+        excludedSubnets = List.of(com.sparrowwallet.frigate.io.Subnet.parse("127.0.0.1/32"), com.sparrowwallet.frigate.io.Subnet.parse("::1/128"));
+        connect(false, 0);
+        Object exemptClient = handler.getScanClient();
+        assertNotEquals(first.getScanClient(), exemptClient);
+        assertSame(exemptClient, handler.getScanClient());
+        assertFalse(exemptClient instanceof ConnectionGate.IpKey);
+    }
+
+    @Test
     public void disconnectEndsSession() throws Exception {
         connect(false, 0);
         handler.disconnect();
         assertTrue(handlerThread.join(Duration.ofSeconds(5)));
+        assertEquals(1, indexQuerier.sessionsClosed.get());
         assertFalse(handler.isConnected());
         assertTrue(client.awaitDisconnect(5, TimeUnit.SECONDS));
     }
@@ -475,6 +492,7 @@ public class RequestHandlerTest {
     private static class RecordingIndexQuerier extends com.sparrowwallet.frigate.index.IndexQuerier {
         private final List<Scan> scans = new java.util.concurrent.CopyOnWriteArrayList<>();
         private final AtomicInteger mempoolScans = new AtomicInteger();
+        private final AtomicInteger sessionsClosed = new AtomicInteger();
 
         RecordingIndexQuerier() {
             super(null, null);
@@ -490,6 +508,13 @@ public class RequestHandlerTest {
         public void startMempoolScan(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, Set<Sha256Hash> mempoolTxids, SilentPaymentAddressSubscription subscription,
                                      java.lang.ref.WeakReference<com.sparrowwallet.frigate.SubscriptionStatus> subscriptionStatusRef) {
             mempoolScans.incrementAndGet();
+        }
+
+        @Override
+        public void sessionClosed(com.sparrowwallet.frigate.SubscriptionStatus subscriptionStatus) {
+            //a session's waiting scans are only dropped once it is disconnected
+            assertFalse(subscriptionStatus.isConnected());
+            sessionsClosed.incrementAndGet();
         }
 
         record Scan(Integer startHeight, SilentPaymentAddressSubscription subscription) {}

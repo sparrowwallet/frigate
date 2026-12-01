@@ -62,6 +62,8 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
     private final BackendSession backendSession;
     private final ConnectionGate connectionGate;
     private final ConnectionGate.IpKey ipKey;
+    //identifies this session without retaining it
+    private final Object sessionKey = new Object();
     private final TokenBucket silentPaymentsSubscribeBucket;
     private final Object shutdownLock = new Object();
     private boolean shuttingDown;
@@ -182,6 +184,9 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
             this.connected = false;
             this.disconnected.set(true);
             Frigate.getEventBus().unregister(this);
+            if(electrumServerService.getIndexQuerier() != null) {
+                electrumServerService.getIndexQuerier().sessionClosed(this);
+            }
             if(headersDispatcher != null) {
                 headersDispatcher.unsubscribe(this);
             }
@@ -534,6 +539,14 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
      */
     public int getNotifierQueueDepth() {
         return notifier.getPendingCount();
+    }
+
+    /**
+     * Sessions from an excluded subnet are each counted as their own client, as they may be unrelated: those over Tor all share an address.
+     */
+    @Override
+    public Object getScanClient() {
+        return ipKey.exempt() ? sessionKey : ipKey;
     }
 
     @Override

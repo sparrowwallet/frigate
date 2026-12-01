@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -31,15 +32,26 @@ public class IndexQuerier {
     //a scan of a new block's rows should take milliseconds, so one taking this long is scanning far more than it should
     private static final long SLOW_BLOCK_SCAN_MILLIS = 5000;
 
+    private static final int MAX_HISTORICAL_SCANS = 10;
+    private static final int LIVE_BLOCKS_SCAN_THREADS = 10;
+
     private final Index blocksIndex;
     private final Index mempoolIndex;
     private final HistoricalScanMetrics metrics;
     private final ScheduledExecutorService metricsExecutor;
     private final AtomicInteger lastSlowScanLoggedHeight = new AtomicInteger(-1);
+    private final HistoricalScanQueue historicalScans;
+    //separate from the historical scans, so that live scans do not wait for a place among them
+    private final ExecutorService liveBlocksPool = Executors.newFixedThreadPool(LIVE_BLOCKS_SCAN_THREADS, newThreadFactory("IndexBlocksQuery-%d"));
+    //separate again, as scans of blocks can wait for a new block to be written, which waits for running historical scans
+    //a single thread, as the mempool index runs one query at a time
+    private final ExecutorService mempoolExecutor = Executors.newSingleThreadExecutor(newThreadFactory("IndexMempoolQuery-%d"));
 
     public IndexQuerier(Index blocksIndex, Index mempoolIndex) {
         this.blocksIndex = blocksIndex;
         this.mempoolIndex = mempoolIndex;
+        this.historicalScans = new HistoricalScanQueue(Executors.newFixedThreadPool(MAX_HISTORICAL_SCANS, newThreadFactory("IndexQuery-%d")),
+                MAX_HISTORICAL_SCANS, Config.get().getLimits().getMaxScansPerIp());
 
         if(Config.get().getScan().isMetricsEnabled()) {
             this.metrics = new HistoricalScanMetrics();
@@ -55,7 +67,9 @@ public class IndexQuerier {
         }
     }
 
-    private final ExecutorService queryPool = Executors.newFixedThreadPool(10, new ThreadFactoryBuilder().setNameFormat("IndexQuery-%d").setDaemon(true).build());
+    private static ThreadFactory newThreadFactory(String nameFormat) {
+        return new ThreadFactoryBuilder().setNameFormat(nameFormat).setDaemon(true).build();
+    }
 
     private void emitMetrics() {
         try {
@@ -73,7 +87,7 @@ public class IndexQuerier {
 
     public void startHistoryScan(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, SilentPaymentAddressSubscription subscription, WeakReference<SubscriptionStatus> subscriptionStatusRef, boolean isHistorical) {
         BooleanSupplier cancelled = subscription.captureScanCancellation();
-        queryPool.submit(() -> {
+        Runnable scan = () -> {
             long startMillis = isHistorical ? System.currentTimeMillis() : 0L;
             try {
                 SilentPaymentsSubscription notificationSubscription = new SilentPaymentsSubscription(scanAddress.toString(), subscription.getLabels().toArray(new Integer[0]), subscription.getStartHeight());
@@ -116,12 +130,37 @@ public class IndexQuerier {
                     disconnect(subscriptionStatusRef);
                 }
             }
-        });
+        };
+
+        if(isHistorical) {
+            submitHistoricalScan(scan, subscriptionStatusRef, cancelled);
+        } else {
+            liveBlocksPool.submit(scan);
+        }
+    }
+
+    private void submitHistoricalScan(Runnable scan, WeakReference<SubscriptionStatus> subscriptionStatusRef, BooleanSupplier cancelled) {
+        SubscriptionStatus subscriptionStatus = subscriptionStatusRef.get();
+        if(subscriptionStatus != null) {
+            historicalScans.submit(subscriptionStatus.getScanClient(), () -> cancelled.getAsBoolean() || !isConnected(subscriptionStatusRef), scan);
+        }
+    }
+
+    /**
+     * Drops the scans a closed session has waiting.
+     */
+    public void sessionClosed(SubscriptionStatus subscriptionStatus) {
+        historicalScans.dropCancelled(subscriptionStatus.getScanClient());
+    }
+
+    private static boolean isConnected(WeakReference<SubscriptionStatus> subscriptionStatusRef) {
+        SubscriptionStatus subscriptionStatus = subscriptionStatusRef.get();
+        return subscriptionStatus != null && subscriptionStatus.isConnected();
     }
 
     public void startMempoolScan(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, Set<Sha256Hash> mempoolTxids, SilentPaymentAddressSubscription subscription, WeakReference<SubscriptionStatus> subscriptionStatusRef) {
         BooleanSupplier cancelled = subscription.captureScanCancellation();
-        queryPool.submit(() -> {
+        mempoolExecutor.submit(() -> {
             try {
                 SilentPaymentsSubscription notificationSubscription = new SilentPaymentsSubscription(scanAddress.toString(), subscription.getLabels().toArray(new Integer[0]), subscription.getStartHeight());
                 List<SilentPaymentsTxEntry> mempoolHistory = getMempoolHistory(scanAddress, mempoolTxids, subscriptionStatusRef, notificationSubscription, cancelled);

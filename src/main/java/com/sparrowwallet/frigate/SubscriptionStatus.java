@@ -9,6 +9,8 @@ import java.util.Set;
 
 public interface SubscriptionStatus {
     boolean isConnected();
+    /** @return identifies the client that this session's historical scans are counted against, by equality */
+    Object getScanClient();
     boolean isHeadersSubscribed();
     boolean isScriptHashSubscribed(String scriptHash);
     boolean isSilentPaymentsAddressSubscribed(String silentPaymentsAddress);
