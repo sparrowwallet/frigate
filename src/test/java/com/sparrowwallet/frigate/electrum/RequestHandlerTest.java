@@ -304,7 +304,7 @@ public class RequestHandlerTest {
         handler.silentPaymentsBlocksIndexUpdate(new SilentPaymentsBlocksIndexUpdate(201, 201, 1));
         handler.silentPaymentsBlocksIndexUpdate(new SilentPaymentsBlocksIndexUpdate(202, 202, 1));
         handler.silentPaymentsMempoolIndexAdded(new SilentPaymentsMempoolIndexAdded(txids));
-        assertTrue(indexQuerier.scans.isEmpty());
+        assertEquals(0, indexQuerier.blocksScans.get());
         assertEquals(0, indexQuerier.mempoolScans.get());
 
         assertEquals(new SilentPaymentAddressSubscription.HeldUpdates(201, txids), subscription.takeHeldUpdatesOrComplete(cancelled));
@@ -314,8 +314,13 @@ public class RequestHandlerTest {
 
         handler.silentPaymentsBlocksIndexUpdate(new SilentPaymentsBlocksIndexUpdate(203, 203, 1));
         handler.silentPaymentsMempoolIndexAdded(new SilentPaymentsMempoolIndexAdded(txids));
-        assertEquals(1, indexQuerier.scans.size());
-        assertEquals(203, indexQuerier.scans.getFirst().startHeight());
+        assertEquals(1, indexQuerier.blocksScans.get());
+        assertEquals(1, indexQuerier.mempoolScans.get());
+
+        //further updates are left to the scans already waiting
+        handler.silentPaymentsBlocksIndexUpdate(new SilentPaymentsBlocksIndexUpdate(204, 204, 1));
+        handler.silentPaymentsMempoolIndexAdded(new SilentPaymentsMempoolIndexAdded(txids));
+        assertEquals(1, indexQuerier.blocksScans.get());
         assertEquals(1, indexQuerier.mempoolScans.get());
     }
 
@@ -491,6 +496,7 @@ public class RequestHandlerTest {
     /** Records history scans instead of querying an index. */
     private static class RecordingIndexQuerier extends com.sparrowwallet.frigate.index.IndexQuerier {
         private final List<Scan> scans = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final AtomicInteger blocksScans = new AtomicInteger();
         private final AtomicInteger mempoolScans = new AtomicInteger();
         private final AtomicInteger sessionsClosed = new AtomicInteger();
 
@@ -500,12 +506,18 @@ public class RequestHandlerTest {
 
         @Override
         public void startHistoryScan(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, SilentPaymentAddressSubscription subscription,
-                                     java.lang.ref.WeakReference<com.sparrowwallet.frigate.SubscriptionStatus> subscriptionStatusRef, boolean isHistorical) {
+                                     java.lang.ref.WeakReference<com.sparrowwallet.frigate.SubscriptionStatus> subscriptionStatusRef) {
             scans.add(new Scan(startHeight, subscription));
         }
 
         @Override
-        public void startMempoolScan(SilentPaymentScanAddress scanAddress, Integer startHeight, Integer endHeight, Set<Sha256Hash> mempoolTxids, SilentPaymentAddressSubscription subscription,
+        public void startBlocksScan(SilentPaymentScanAddress scanAddress, SilentPaymentAddressSubscription subscription,
+                                    java.lang.ref.WeakReference<com.sparrowwallet.frigate.SubscriptionStatus> subscriptionStatusRef) {
+            blocksScans.incrementAndGet();
+        }
+
+        @Override
+        public void startMempoolScan(SilentPaymentScanAddress scanAddress, SilentPaymentAddressSubscription subscription,
                                      java.lang.ref.WeakReference<com.sparrowwallet.frigate.SubscriptionStatus> subscriptionStatusRef) {
             mempoolScans.incrementAndGet();
         }

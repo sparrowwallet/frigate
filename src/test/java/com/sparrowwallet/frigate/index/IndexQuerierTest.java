@@ -31,7 +31,14 @@ public class IndexQuerierTest {
             ECKey.fromPublicOnly(Utils.hexToBytes("03ef6df342883059d5261e12b865b51a3d1761e6b51736fbd9936ce385b5d8005c")));
     private static final Sha256Hash TXID = Sha256Hash.of(new byte[] {1});
 
-    private final SilentPaymentAddressSubscription subscription = new SilentPaymentAddressSubscription(ADDRESS, Set.of(0), 100);
+    private final List<Integer> returnedBlocks = new CopyOnWriteArrayList<>();
+    private final SilentPaymentAddressSubscription subscription = new SilentPaymentAddressSubscription(ADDRESS, Set.of(0), 100) {
+        @Override
+        public synchronized void returnBlocksUpdate(int fromBlockHeight) {
+            super.returnBlocksUpdate(fromBlockHeight);
+            returnedBlocks.add(fromBlockHeight);
+        }
+    };
     private final RecordingStatus status = new RecordingStatus();
     private final WeakReference<SubscriptionStatus> statusRef = new WeakReference<>(status);
     private BlockingIndexQuerier querier;
@@ -52,9 +59,9 @@ public class IndexQuerierTest {
     @Test
     public void updatesDuringHistoricalScanFollowIt() throws Exception {
         startBlockedScan(null);
-        assertTrue(subscription.holdBlocksUpdate(202));
-        assertTrue(subscription.holdBlocksUpdate(203));
-        querier.duringMempoolScan = () -> subscription.holdMempoolUpdate(Set.of(TXID));
+        assertFalse(subscription.addBlocksUpdate(202));
+        assertFalse(subscription.addBlocksUpdate(203));
+        querier.duringMempoolScan = () -> subscription.addMempoolUpdate(Set.of(TXID));
         querier.release.countDown();
 
         await(subscription::isHistoricalComplete);
@@ -62,14 +69,14 @@ public class IndexQuerierTest {
         assertEquals(List.of("blocks 100-null", "mempool all", "blocks 203-null", "mempool [" + TXID + "]"), querier.queries);
         assertEquals(List.of(List.of(202), List.of(203, 0)), status.heights());
         assertTrue(status.notifications.stream().allMatch(notification -> notification.progress() == IndexQuerier.PROGRESS_COMPLETE));
-        assertFalse(subscription.holdBlocksUpdate(204));
-        assertFalse(subscription.holdMempoolUpdate(Set.of(TXID)));
+        assertTrue(subscription.addBlocksUpdate(204));
+        assertTrue(subscription.addMempoolUpdate(Set.of(TXID)));
     }
 
     @Test
     public void updatesBeforeHistoricalScanStartsAreCoveredByIt() throws Exception {
-        subscription.holdBlocksUpdate(150);
-        subscription.holdMempoolUpdate(Set.of(TXID));
+        subscription.addBlocksUpdate(150);
+        subscription.addMempoolUpdate(Set.of(TXID));
         startBlockedScan(null);
         querier.release.countDown();
 
@@ -79,7 +86,7 @@ public class IndexQuerierTest {
 
     @Test
     public void newBlocksAreScannedAfterHistoricalScanOfClosedRange() throws Exception {
-        subscription.holdBlocksUpdate(250);
+        subscription.addBlocksUpdate(250);
         startBlockedScan(210);
         querier.release.countDown();
 
@@ -90,7 +97,7 @@ public class IndexQuerierTest {
     @Test
     public void cancelledHistoricalScanDoesNotCompleteOrNotify() throws Exception {
         startBlockedScan(null);
-        subscription.holdBlocksUpdate(203);
+        subscription.addBlocksUpdate(203);
         subscription.invalidateInFlightScans();
         querier.release.countDown();
 
@@ -128,7 +135,7 @@ public class IndexQuerierTest {
     public void failedHeldUpdatesScanDisconnects() throws Exception {
         startBlockedScan(null);
         querier.duringMempoolScan = () -> {
-            subscription.holdMempoolUpdate(Set.of(TXID));
+            subscription.addMempoolUpdate(Set.of(TXID));
             querier.heldMempoolScanError = new IllegalStateException("test");
         };
         querier.release.countDown();
@@ -140,8 +147,9 @@ public class IndexQuerierTest {
 
     @Test
     public void failedLiveScanDoesNotDisconnect() throws Exception {
+        completeHistoricalScan();
         querier.mempoolScanError = new OutOfMemoryError("test");
-        querier.startHistoryScan(ADDRESS, 203, null, subscription, statusRef, false);
+        addBlocksUpdate(203);
 
         //the transactions found in the new blocks are still sent
         await(() -> !status.notifications.isEmpty());
@@ -158,14 +166,14 @@ public class IndexQuerierTest {
         //another scan of the same subscription starts, and is cancelled by a reorg, which starts no rescan as the subscription is complete
         subscription.beginHistoricalScan(null, cancelled);
         subscription.invalidateInFlightScans();
-        assertFalse(subscription.holdBlocksUpdate(204));
-        assertFalse(subscription.holdMempoolUpdate(Set.of(TXID)));
+        assertTrue(subscription.addBlocksUpdate(204));
+        assertTrue(subscription.addMempoolUpdate(Set.of(TXID)));
     }
 
     @Test
     public void cancelledHistoricalScanThatFailsDoesNotDisconnect() throws Exception {
         startBlockedScan(null);
-        subscription.holdBlocksUpdate(203);
+        subscription.addBlocksUpdate(203);
         subscription.invalidateInFlightScans();
         querier.blocksScanError = new OutOfMemoryError("test");
         querier.release.countDown();
@@ -173,17 +181,19 @@ public class IndexQuerierTest {
         Thread.sleep(200);
         assertFalse(status.disconnected);
         assertEquals(List.of("blocks 100-null"), querier.queries);
-        assertTrue(subscription.holdBlocksUpdate(204));
+        assertFalse(subscription.addBlocksUpdate(204));
     }
 
     @Test
     public void liveScanDoesNotWaitForHistoricalScans() throws Exception {
+        //scans of other subscriptions
         for(int i = 0; i < 20; i++) {
-            querier.startHistoryScan(ADDRESS, 100, null, subscription, statusRef, true);
+            querier.startHistoryScan(ADDRESS, 100, null, new SilentPaymentAddressSubscription(ADDRESS, Set.of(0), 100), statusRef);
         }
         await(() -> historicalScanCount() == Config.LimitsConfig.DEFAULT_MAX_SCANS_PER_IP);
 
-        querier.startHistoryScan(ADDRESS, 203, null, subscription, statusRef, false);
+        completeHistoricalScan();
+        addBlocksUpdate(203);
         await(() -> querier.queries.contains("blocks 203-null"));
         assertEquals(Config.LimitsConfig.DEFAULT_MAX_SCANS_PER_IP, historicalScanCount());
     }
@@ -193,12 +203,132 @@ public class IndexQuerierTest {
         //scans of blocks can all be held up by a block waiting to be written
         querier.blockLiveScans = true;
         for(int i = 0; i < 20; i++) {
-            querier.startHistoryScan(ADDRESS, 203, null, subscription, statusRef, false);
+            SilentPaymentAddressSubscription other = new SilentPaymentAddressSubscription(ADDRESS, Set.of(0), 100);
+            other.takeHeldUpdatesOrComplete(other.captureScanCancellation());
+            assertTrue(other.addBlocksUpdate(203));
+            querier.startBlocksScan(ADDRESS, other, statusRef);
         }
         assertTrue(querier.started.await(5, TimeUnit.SECONDS));
 
-        querier.startMempoolScan(ADDRESS, null, null, Set.of(TXID), subscription, statusRef);
+        completeHistoricalScan();
+        addMempoolUpdate(TXID);
         await(() -> querier.queries.contains("mempool [" + TXID + "]"));
+    }
+
+    @Test
+    public void updatesAreMergedIntoWaitingBlocksScan() throws Exception {
+        completeHistoricalScan();
+        querier.blockLiveScans = true;
+        addBlocksUpdate(203);
+        assertTrue(querier.started.await(5, TimeUnit.SECONDS));
+
+        //one scan waits, however many updates arrive, and scans from the lowest
+        assertTrue(subscription.addBlocksUpdate(205));
+        assertFalse(subscription.addBlocksUpdate(204));
+        assertFalse(subscription.addBlocksUpdate(206));
+        querier.startBlocksScan(ADDRESS, subscription, statusRef);
+        querier.release.countDown();
+
+        await(() -> status.notifications.size() == 2);
+        assertEquals(Set.of("blocks 203-null", "blocks 204-null", "mempool all"), Set.copyOf(querier.queries));
+        assertTrue(subscription.addBlocksUpdate(207));
+    }
+
+    @Test
+    public void updatesAreMergedIntoWaitingMempoolScan() throws Exception {
+        completeHistoricalScan();
+        Sha256Hash second = Sha256Hash.of(new byte[] {2});
+        assertTrue(subscription.addMempoolUpdate(Set.of(TXID)));
+        assertFalse(subscription.addMempoolUpdate(Set.of(second)));
+        assertFalse(subscription.addMempoolUpdate(Set.of(TXID, second)));
+        querier.startMempoolScan(ADDRESS, subscription, statusRef);
+
+        await(() -> !status.notifications.isEmpty());
+        assertEquals(1, querier.queries.size());
+        assertEquals(List.of(List.of(0, 0)), status.heights());
+        assertTrue(subscription.addMempoolUpdate(Set.of(TXID)));
+    }
+
+    @Test
+    public void updatesOfCancelledLiveScansAreTakenByTheNext() {
+        completeHistoricalScan();
+        BooleanSupplier cancelled = subscription.captureScanCancellation();
+        assertTrue(subscription.addBlocksUpdate(203));
+        assertTrue(subscription.addMempoolUpdate(Set.of(TXID)));
+        subscription.invalidateInFlightScans();
+
+        //a new scan is needed, as those waiting are cancelled, and they leave the updates to it
+        Sha256Hash second = Sha256Hash.of(new byte[] {2});
+        assertTrue(subscription.addBlocksUpdate(204));
+        assertTrue(subscription.addMempoolUpdate(Set.of(second)));
+        assertNull(subscription.takeBlocksUpdate(cancelled));
+        assertEquals(Set.of(), subscription.takeMempoolUpdate(cancelled));
+        assertFalse(subscription.addBlocksUpdate(205));
+        assertEquals(203, subscription.takeBlocksUpdate(subscription.captureScanCancellation()));
+        assertEquals(Set.of(TXID, second), subscription.takeMempoolUpdate(subscription.captureScanCancellation()));
+    }
+
+    @Test
+    public void blocksOfFailedLiveScanAreTakenByTheNext() throws Exception {
+        completeHistoricalScan();
+        querier.blockLiveScans = true;
+        addBlocksUpdate(203);
+        assertTrue(querier.started.await(5, TimeUnit.SECONDS));
+        //a scan that starts meanwhile finds a transaction in a later block
+        querier.blockLiveScans = false;
+        addBlocksUpdate(210);
+        await(() -> subscription.getHighestBlockHeight() == 210);
+        querier.blocksScanError = new OutOfMemoryError("test");
+        querier.release.countDown();
+
+        assertNextScanFrom(203, 211);
+        assertFalse(status.disconnected);
+    }
+
+    @Test
+    public void blocksOfCancelledLiveScanAreTakenByTheNext() throws Exception {
+        completeHistoricalScan();
+        querier.blockLiveScans = true;
+        addBlocksUpdate(203);
+        assertTrue(querier.started.await(5, TimeUnit.SECONDS));
+        querier.blockLiveScans = false;
+        subscription.invalidateInFlightScans();
+        querier.release.countDown();
+
+        assertNextScanFrom(203, 205);
+        assertTrue(status.notifications.isEmpty());
+    }
+
+    @Test
+    public void blocksOfCompleteLiveScanAreNotReturned() throws Exception {
+        completeHistoricalScan();
+        addBlocksUpdate(203);
+        await(() -> !status.notifications.isEmpty());
+        Thread.sleep(100);
+
+        assertTrue(returnedBlocks.isEmpty());
+    }
+
+    /** Waits for a live scan to return its blocks, and then checks that they are taken with the next update, which a scan is needed for. */
+    private void assertNextScanFrom(int returnedFromHeight, int nextFromHeight) throws Exception {
+        await(() -> returnedBlocks.equals(List.of(returnedFromHeight)));
+        assertTrue(subscription.addBlocksUpdate(nextFromHeight));
+        assertEquals(returnedFromHeight, subscription.takeBlocksUpdate(subscription.captureScanCancellation()));
+    }
+
+    private void completeHistoricalScan() {
+        assertNull(subscription.takeHeldUpdatesOrComplete(subscription.captureScanCancellation()));
+        assertTrue(subscription.isHistoricalComplete());
+    }
+
+    private void addBlocksUpdate(int fromBlockHeight) {
+        assertTrue(subscription.addBlocksUpdate(fromBlockHeight));
+        querier.startBlocksScan(ADDRESS, subscription, statusRef);
+    }
+
+    private void addMempoolUpdate(Sha256Hash txid) {
+        assertTrue(subscription.addMempoolUpdate(Set.of(txid)));
+        querier.startMempoolScan(ADDRESS, subscription, statusRef);
     }
 
     private long historicalScanCount() {
@@ -206,7 +336,7 @@ public class IndexQuerierTest {
     }
 
     private void startBlockedScan(Integer endHeight) throws InterruptedException {
-        querier.startHistoryScan(ADDRESS, 100, endHeight, subscription, statusRef, true);
+        querier.startHistoryScan(ADDRESS, 100, endHeight, subscription, statusRef);
         assertTrue(querier.started.await(5, TimeUnit.SECONDS));
     }
 

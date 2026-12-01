@@ -666,8 +666,8 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
     public void silentPaymentsBlocksIndexUpdate(SilentPaymentsBlocksIndexUpdate update) {
         for(SilentPaymentAddressSubscription subscription : silentPaymentsAddressesSubscribed.values()) {
             if(subscription.isActive() && !subscription.isPendingHistoricalRescan() && update.fromBlockHeight() > subscription.getHighestBlockHeight()
-                    && !subscription.holdBlocksUpdate(update.fromBlockHeight())) {
-                electrumServerService.getIndexQuerier().startHistoryScan(subscription.getAddress(), update.fromBlockHeight(), null, subscription, new WeakReference<>(this), false);
+                    && subscription.addBlocksUpdate(update.fromBlockHeight())) {
+                electrumServerService.getIndexQuerier().startBlocksScan(subscription.getAddress(), subscription, new WeakReference<>(this));
             }
         }
     }
@@ -675,8 +675,8 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
     @Subscribe
     public void silentPaymentsMempoolIndexAdded(SilentPaymentsMempoolIndexAdded added) {
         for(SilentPaymentAddressSubscription subscription : silentPaymentsAddressesSubscribed.values()) {
-            if(subscription.isActive() && !subscription.holdMempoolUpdate(added.getTxids())) {
-                electrumServerService.getIndexQuerier().startMempoolScan(subscription.getAddress(), null, null, added.getTxids(), subscription, new WeakReference<>(this));
+            if(subscription.isActive() && subscription.addMempoolUpdate(added.getTxids())) {
+                electrumServerService.getIndexQuerier().startMempoolScan(subscription.getAddress(), subscription, new WeakReference<>(this));
             }
         }
     }
@@ -698,7 +698,7 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
         for(SilentPaymentAddressSubscription subscription : silentPaymentsAddressesSubscribed.values()) {
             if(subscription.isActive() && subscription.consumePendingHistoricalRescan()) {
                 int scanFrom = Math.max(subscription.getStartHeight(), subscription.getHighestBlockHeight() + 1);
-                electrumServerService.getIndexQuerier().startHistoryScan(subscription.getAddress(), scanFrom, null, subscription, new WeakReference<>(this), true);
+                electrumServerService.getIndexQuerier().startHistoryScan(subscription.getAddress(), scanFrom, null, subscription, new WeakReference<>(this));
             }
         }
     }
