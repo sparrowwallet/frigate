@@ -10,6 +10,8 @@ import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.protocol.Sha256Hash;
 import com.sparrowwallet.drongo.silentpayments.SilentPaymentScanAddress;
+import com.sparrowwallet.frigate.bitcoind.BlockReorgSyncComplete;
+import com.sparrowwallet.frigate.bitcoind.BlockReorgSyncStart;
 import com.sparrowwallet.frigate.index.SilentPaymentsBlocksIndexUpdate;
 import com.sparrowwallet.frigate.index.SilentPaymentsMempoolIndexAdded;
 import com.sparrowwallet.frigate.io.Config;
@@ -315,6 +317,21 @@ public class RequestHandlerTest {
         assertEquals(1, indexQuerier.scans.size());
         assertEquals(203, indexQuerier.scans.getFirst().startHeight());
         assertEquals(1, indexQuerier.mempoolScans.get());
+    }
+
+    @Test
+    public void reorgRescanStartsNoLowerThanSubscription() throws Exception {
+        connect(false, 0);
+        SilentPaymentAddressSubscription subscription = handler.subscribeSilentPaymentsAddress(scanAddress(), Set.of(0), 100);
+        subscription.setActive(true);
+
+        //a reorg cancels the scan before it has found anything, and then after it has
+        for(int[] heights : new int[][] {{0, 100}, {150, 151}}) {
+            subscription.accumulateMaxBlockHeight(heights[0]);
+            handler.blockReorgSyncStart(new BlockReorgSyncStart(200));
+            handler.blockReorgSyncComplete(new BlockReorgSyncComplete(200));
+            assertEquals(heights[1], indexQuerier.scans.getLast().startHeight());
+        }
     }
 
     @Test

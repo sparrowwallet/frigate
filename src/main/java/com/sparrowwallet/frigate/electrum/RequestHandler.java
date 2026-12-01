@@ -684,7 +684,7 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
     public void blockReorgSyncComplete(BlockReorgSyncComplete event) {
         for(SilentPaymentAddressSubscription subscription : silentPaymentsAddressesSubscribed.values()) {
             if(subscription.isActive() && subscription.consumePendingHistoricalRescan()) {
-                int scanFrom = subscription.getHighestBlockHeight() + 1;
+                int scanFrom = Math.max(subscription.getStartHeight(), subscription.getHighestBlockHeight() + 1);
                 electrumServerService.getIndexQuerier().startHistoryScan(subscription.getAddress(), scanFrom, null, subscription, new WeakReference<>(this), true);
             }
         }
