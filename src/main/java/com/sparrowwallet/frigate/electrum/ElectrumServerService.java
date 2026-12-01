@@ -593,6 +593,8 @@ public class ElectrumServerService {
         try {
             ECKey scanKey = ECKey.fromPrivate(scanBytes);
             ECKey spendKey = ECKey.fromPublicOnly(spendBytes);
+            //the point is decoded lazily: the uncompressed encoding needs it, so this rejects a key that is not on the curve
+            spendKey.getPubKey(false);
             return SilentPaymentScanAddress.from(scanKey, spendKey);
         } catch(IllegalArgumentException e) {
             throw new InvalidParamsException("invalid scan/spend key");

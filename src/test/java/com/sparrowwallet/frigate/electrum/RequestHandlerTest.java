@@ -271,6 +271,20 @@ public class RequestHandlerTest {
         assertEquals(0, ServerMetrics.getSilentPaymentsSubscribesPaced() - pacedBefore);
     }
 
+    @Test
+    public void silentPaymentsSubscribeWithSpendKeyNotOnCurveIsRejected() throws Exception {
+        connect(false, 0);
+
+        //an x-coordinate above the field prime, and one within it that has no point on the curve
+        for(String spendPublicKey : List.of("02" + "ff".repeat(32), "02" + "00".repeat(31) + "05")) {
+            JsonNode response = client.request("blockchain.silentpayments.subscribe", SCAN_PRIVATE_KEY, spendPublicKey);
+            assertEquals(-32602, response.path("error").path("code").asInt(), spendPublicKey);
+        }
+
+        assertEquals(0, handler.getSilentPaymentsSubscriptionCount());
+        assertTrue(indexQuerier.scans.isEmpty());
+    }
+
     private static String silentPaymentsRequest(String id, String params) {
         return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"blockchain.silentpayments.subscribe\",\"params\":" + params + "}";
     }
