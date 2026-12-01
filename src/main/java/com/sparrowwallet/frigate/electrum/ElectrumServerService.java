@@ -647,7 +647,7 @@ public class ElectrumServerService {
     }
 
     private Set<Integer> parseLabels(Integer[] labels) throws InvalidParamsException {
-        int maxLabels = Config.get().getScan().getMaxLabels();
+        int maxLabels = Config.get().getScan().getEffectiveMaxLabels();
         if(labels != null && labels.length > maxLabels) {
             throw new InvalidParamsException("labels array exceeds " + maxLabels + " entries");
         }

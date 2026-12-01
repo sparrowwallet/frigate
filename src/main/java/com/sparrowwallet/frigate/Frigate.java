@@ -64,6 +64,9 @@ public class Frigate {
         }
 
         int batchSize = config.getScan().getBatchSize();
+        if(config.getScan().getEffectiveMaxLabels() < config.getScan().getMaxLabels()) {
+            getLogger().warn("\"maxLabels\" is limited to " + config.getScan().getEffectiveMaxLabels() + " unless \"computeBackend\" is set to \"CPU\"");
+        }
 
         blocksIndex = new Index(startHeight, false, batchSize);
         mempoolIndex = new Index(0, true, batchSize);

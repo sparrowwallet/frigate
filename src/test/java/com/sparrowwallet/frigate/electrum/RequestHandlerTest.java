@@ -293,6 +293,20 @@ public class RequestHandlerTest {
     }
 
     @Test
+    public void silentPaymentsSubscribeWithMoreLabelsThanGpuScansIsRejected() throws Exception {
+        Config.get().getScan().setMaxLabels(20);
+        connect(false, 0);
+        List<Integer> labels = java.util.stream.IntStream.rangeClosed(1, 16).boxed().toList();
+
+        JsonNode response = client.request("blockchain.silentpayments.subscribe", SCAN_PRIVATE_KEY, SPEND_PUBLIC_KEY, 0, labels);
+        assertEquals(-32602, response.path("error").path("code").asInt());
+        assertTrue(indexQuerier.scans.isEmpty());
+
+        response = client.request("blockchain.silentpayments.subscribe", SCAN_PRIVATE_KEY, SPEND_PUBLIC_KEY, 0, labels.subList(0, 15));
+        assertEquals(16, response.path("result").path("labels").size());
+    }
+
+    @Test
     public void liveUpdatesAreHeldUntilHistoricalScanCompletes() throws Exception {
         connect(false, 0);
         SilentPaymentAddressSubscription subscription = handler.subscribeSilentPaymentsAddress(scanAddress(), Set.of(0), 100);

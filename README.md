@@ -60,7 +60,7 @@ connect = true
 # computeBackend = "AUTO"        # AUTO, GPU, or CPU
 # dbThreads = 4                  # limit DuckDB threads (reduces CPU load when computeBackend = "CPU")
 # memoryLimit = "8GB"            # cap DuckDB memory usage (default: 80% of system RAM)
-# maxLabels = 10                 # maximum number of labels accepted per silent payments subscription
+# maxLabels = 10                 # maximum number of labels accepted per silent payments subscription (at most 15 unless computeBackend = "CPU")
 # maxSubscriptions = 100         # maximum number of silent payments subscriptions per connection
 # metricsEnabled = true          # hourly privacy-preserving aggregate log lines of scan stats and server usage (default: true)
 
@@ -144,7 +144,7 @@ Mempool and incremental block scans always run on the CPU backend, since they ar
 The `batchSize` setting controls how many transactions are processed per GPU dispatch (default: 300,000).
 If scanning hangs or becomes unstable on certain GPUs (particularly older OpenCL-only GPUs), try reducing this value (e.g. 10,000 to 50,000).
 
-The `maxLabels` setting caps the number of labels accepted per silent payments subscription (default: 10).
+The `maxLabels` setting caps the number of labels accepted per silent payments subscription (default: 10). It is limited to 15 unless `computeBackend` is `CPU`, as a GPU scans at most 16 labels including change.
 The `maxSubscriptions` setting caps the number of silent payments subscriptions per connection (default: 100).
 Requests exceeding either limit are rejected with a JSON-RPC `-32602 Invalid params` error.
 

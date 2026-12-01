@@ -399,6 +399,8 @@ public class Config {
     public static class ScanConfig {
         public static final int DEFAULT_BATCH_SIZE = 300_000;
         public static final int DEFAULT_MAX_LABELS = 10;
+        //the extension scans at most 16 labels on a GPU, including change
+        public static final int GPU_MAX_LABELS = 15;
         public static final int DEFAULT_MAX_SUBSCRIPTIONS = 100;
 
         private Integer batchSize;
@@ -423,6 +425,15 @@ public class Config {
 
         public void setMaxLabels(Integer maxLabels) {
             this.maxLabels = maxLabels;
+        }
+
+        /**
+         * @return the configured maximum, limited to what a GPU can scan unless the backend is CPU, so that a scan with more labels does not
+         * fail, or fall back to the CPU on a server expected to use its GPU
+         */
+        @JsonIgnore
+        public int getEffectiveMaxLabels() {
+            return getComputeBackendEnum() == ComputeBackend.CPU ? getMaxLabels() : Math.min(getMaxLabels(), GPU_MAX_LABELS);
         }
 
         public int getMaxSubscriptions() {
