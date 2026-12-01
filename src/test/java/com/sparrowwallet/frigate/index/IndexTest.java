@@ -25,4 +25,11 @@ public class IndexTest {
         long hashPrefix = Index.getHashPrefix(hash, 1);
         Assertions.assertEquals(hashPrefix, -6931475418222802935L);
     }
+
+    @Test
+    public void polledProgressIsBelowThatOfACompletedScan() {
+        Assertions.assertEquals(0.0d, Index.getPolledProgress(-1.0d));
+        Assertions.assertEquals(0.5d, Index.getPolledProgress(50.0d));
+        Assertions.assertTrue(Index.getPolledProgress(100.0d) < IndexQuerier.PROGRESS_COMPLETE);
+    }
 }

@@ -38,6 +38,8 @@ public class Index {
     private static final String TWEAK_TABLE = "tweak";
     private static final String INDEXED_BLOCK_TABLE = "indexed_block";
     public static final int HISTORY_PAGE_SIZE = 100;
+    //only a completed scan may report a progress of 1.0
+    private static final double MAX_POLLED_PROGRESS = 0.999d;
 
     private static final String AUDIT_SCAN_KEY_ENV = "FRIGATE_AUDIT_SCAN_KEY";
     private static final String AUDIT_SPEND_KEY_ENV = "FRIGATE_AUDIT_SPEND_KEY";
@@ -160,11 +162,7 @@ public class Index {
                     progressStmt.setBytes(1, scanKeyBytes);
                     ResultSet rs = progressStmt.executeQuery();
                     if(rs.next()) {
-                        double pct = rs.getDouble(1);
-                        if(pct < 0.0d) {
-                            return 0.0d;
-                        }
-                        return Math.min(pct / 100.0d, 1.0d);
+                        return getPolledProgress(rs.getDouble(1));
                     }
                     return 0.0d;
                 }
@@ -172,6 +170,14 @@ public class Index {
         } catch(Exception e) {
             return 0.0d;
         }
+    }
+
+    /**
+     * The extension reports the percentage of rows it has received, or -1 if it has no active scan. The percentage reaches 100 while
+     * the last batches are still being scanned, so the progress is kept below that of a completed scan.
+     */
+    static double getPolledProgress(double percent) {
+        return Math.clamp(percent / 100.0d, 0.0d, MAX_POLLED_PROGRESS);
     }
 
     public void close() {
