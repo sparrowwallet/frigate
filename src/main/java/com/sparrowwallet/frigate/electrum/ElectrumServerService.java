@@ -9,6 +9,7 @@ import com.github.arteam.simplejsonrpc.core.annotation.JsonRpcService;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.Version;
 import com.sparrowwallet.drongo.crypto.ECKey;
+import com.sparrowwallet.drongo.protocol.ProtocolException;
 import com.sparrowwallet.drongo.protocol.Transaction;
 import com.sparrowwallet.drongo.silentpayments.SilentPaymentScanAddress;
 import com.sparrowwallet.frigate.Frigate;
@@ -580,8 +581,8 @@ public class ElectrumServerService {
         try {
             scanBytes = Utils.hexToBytes(scanPrivateKey);
             spendBytes = Utils.hexToBytes(spendPublicKey);
-        } catch(IllegalArgumentException e) {
-            throw new InvalidParamsException("scan_private_key or spend_public_key is not valid hex", e);
+        } catch(ProtocolException e) {
+            throw new InvalidParamsException("scan_private_key or spend_public_key is not valid hex");
         }
         if(scanBytes.length != 32) {
             throw new InvalidParamsException("scan_private_key must be 32 bytes");
@@ -594,7 +595,7 @@ public class ElectrumServerService {
             ECKey spendKey = ECKey.fromPublicOnly(spendBytes);
             return SilentPaymentScanAddress.from(scanKey, spendKey);
         } catch(IllegalArgumentException e) {
-            throw new InvalidParamsException("invalid scan/spend key: " + e.getMessage(), e);
+            throw new InvalidParamsException("invalid scan/spend key");
         }
     }
 
@@ -614,7 +615,7 @@ public class ElectrumServerService {
                 from = Integer.parseInt(parts[0]);
                 to = Integer.parseInt(parts[1]);
             } catch(NumberFormatException e) {
-                throw new InvalidParamsException("start range must contain integer block heights", e);
+                throw new InvalidParamsException("start range must contain integer block heights");
             }
             if(from < 0 || to < from) {
                 throw new InvalidParamsException("start range must satisfy 0 <= from <= to");

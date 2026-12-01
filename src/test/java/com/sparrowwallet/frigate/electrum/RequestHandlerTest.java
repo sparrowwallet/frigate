@@ -1,5 +1,10 @@
 package com.sparrowwallet.frigate.electrum;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.IThrowableProxy;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.crypto.ECKey;
@@ -11,6 +16,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -263,6 +269,59 @@ public class RequestHandlerTest {
 
         assertTrue(elapsedMillis < 2000, "elapsed " + elapsedMillis + "ms");
         assertEquals(0, ServerMetrics.getSilentPaymentsSubscribesPaced() - pacedBefore);
+    }
+
+    private static String silentPaymentsRequest(String id, String params) {
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"blockchain.silentpayments.subscribe\",\"params\":" + params + "}";
+    }
+
+    @Test
+    public void invalidSilentPaymentsSubscribesDoNotLogScanPrivateKey() throws Exception {
+        Config.get().getLimits().setSilentPaymentsSubscribeBurst(100);
+        connect(false, 0);
+        String keys = "\"" + SCAN_PRIVATE_KEY + "\",\"" + SPEND_PUBLIC_KEY + "\"";
+        String scanKey = "[\"" + SCAN_PRIVATE_KEY + "\",";
+        List<String> invalidParams = List.of(
+                scanKey + "\"zz" + SPEND_PUBLIC_KEY.substring(2) + "\"]",
+                scanKey + "\"" + SPEND_PUBLIC_KEY.substring(1) + "\"]",
+                scanKey + "\"09" + SPEND_PUBLIC_KEY.substring(2) + "\"]",
+                "[" + keys + ",\"800000-\"]",
+                "[" + keys + ",\"800000-tip\"]",
+                "[" + keys + ",0,\"x\"]",
+                "[" + keys + ",0,[],1]",
+                "[\"" + SCAN_PRIVATE_KEY + "\"]");
+        List<String> invalidRequests = List.of(
+                silentPaymentsRequest("1", "[" + keys + "]").replace("\"jsonrpc\":\"2.0\",", ""),
+                silentPaymentsRequest("1", "[" + keys + "]").replace("2.0", "1.0"),
+                silentPaymentsRequest("{}", "[" + keys + "]"),
+                silentPaymentsRequest("1", "\"" + SCAN_PRIVATE_KEY + "\""));
+
+        Logger root = (Logger)LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        Level level = root.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        root.addAppender(appender);
+        //as with the command line argument, which must not reenable the JSON-RPC server's logging
+        root.setLevel(Level.DEBUG);
+        try {
+            for(int i = 0; i < invalidParams.size(); i++) {
+                client.sendRaw(silentPaymentsRequest(String.valueOf(100 + i), invalidParams.get(i)));
+                assertEquals(-32602, client.awaitResponse(100 + i).path("error").path("code").asInt(), invalidParams.get(i));
+            }
+            invalidRequests.forEach(client::sendRaw);
+            //requests are handled in order, so all have been handled once this is answered
+            client.request("server.ping");
+        } finally {
+            root.setLevel(level);
+            root.detachAppender(appender);
+        }
+
+        for(ILoggingEvent event : List.copyOf(appender.list)) {
+            assertFalse(event.getFormattedMessage().contains(SCAN_PRIVATE_KEY), event.getFormattedMessage());
+            for(IThrowableProxy t = event.getThrowableProxy(); t != null; t = t.getCause()) {
+                assertFalse(String.valueOf(t.getMessage()).contains(SCAN_PRIVATE_KEY), t.getMessage());
+            }
+        }
     }
 
     @Test

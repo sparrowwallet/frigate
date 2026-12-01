@@ -1,10 +1,9 @@
 <configuration>
     <statusListener class="ch.qos.logback.core.status.NopStatusListener" />
 
-    <turboFilter class="com.sparrowwallet.frigate.io.JsonRpcErrorFilter" />
-
     <logger name="sun.net.www.protocol.http.HttpURLConnection" level="INFO" />
-    <logger name="com.github.arteam.simplejsonrpc.server.JsonRpcServer" level="INFO" />
+    <!-- logs whole requests on errors, which can contain scan private keys -->
+    <logger name="com.github.arteam.simplejsonrpc.server.JsonRpcServer" level="OFF" />
 
     <define name="appDir" class="com.sparrowwallet.drongo.PropertyDefiner">
         <application>frigate</application>
