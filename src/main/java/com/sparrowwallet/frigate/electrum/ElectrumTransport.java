@@ -27,6 +27,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
@@ -57,6 +58,8 @@ public class ElectrumTransport implements Transport, Closeable {
      * A longer line closes the connection.
      */
     public static final int MAX_LINE_BYTES = 64 * 1024 * 1024;
+    //requests are sent one at a time, so a backend answering them has at most one response waiting, besides a late one after a timeout
+    private static final int MAX_QUEUED_RESPONSES = 100;
 
     private static final AtomicLong READ_SEQUENCE = new AtomicLong();
     private static final ThreadLocal<Long> DELIVERED_SEQUENCE = ThreadLocal.withInitial(() -> 0L);
@@ -217,6 +220,9 @@ public class ElectrumTransport implements Transport, Closeable {
                     ServerMetrics.backendTimedOut();
                     throw new BackendUnavailableException("request timed out");
                 }
+                if(!message.isConnectionLost()) {
+                    message.connection().queuedResponses.decrementAndGet();
+                }
                 if(message.connection() != current) {
                     //left over from an abandoned connection
                     continue;
@@ -297,6 +303,10 @@ public class ElectrumTransport implements Transport, Closeable {
                         log.error("Error handling notification from Electrum server", e);
                     }
                 } else {
+                    //many more responses than requests are unrequested, and would otherwise be kept until the next request, however many
+                    if(current.queuedResponses.incrementAndGet() > MAX_QUEUED_RESPONSES) {
+                        throw new IOException("Electrum server " + electrumServer + " sent more than " + MAX_QUEUED_RESPONSES + " unrequested responses");
+                    }
                     responses.add(new Message(received, sequence, current));
                 }
             }
@@ -376,6 +386,8 @@ public class ElectrumTransport implements Transport, Closeable {
         private final PrintWriter out;
         private final BoundedLineReader in;
         private volatile boolean open = true;
+        //responses from this connection waiting to be taken by a request, counted per connection so that those left over from earlier ones do not count
+        private final AtomicInteger queuedResponses = new AtomicInteger();
 
         Connection(Socket socket, int maxLineBytes) throws IOException {
             this.socket = socket;
