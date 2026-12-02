@@ -1,0 +1,6 @@
+<!-- logger levels shared by logback.xml and the tests' logback-test.xml -->
+<included>
+    <logger name="sun.net.www.protocol.http.HttpURLConnection" level="INFO" />
+    <!-- logs whole requests on errors, which can contain scan private keys -->
+    <logger name="com.github.arteam.simplejsonrpc.server.JsonRpcServer" level="OFF" />
+</included>
