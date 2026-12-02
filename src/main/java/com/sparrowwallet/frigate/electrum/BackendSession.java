@@ -85,8 +85,10 @@ public class BackendSession implements Closeable {
         try {
             while(!closed) {
                 Thread reader = null;
+                long connectedNanos = 0;
                 try {
                     transport.connect();
+                    connectedNanos = System.nanoTime();
                     reader = Thread.ofVirtual().name(name + "-reader").start(transport::readInputLoop);
                     if(connectCount++ > 0) {
                         ServerMetrics.backendReconnected();
@@ -95,7 +97,6 @@ public class BackendSession implements Closeable {
                         log.info("Reconnected to backend Electrum server for " + name);
                     }
                     failing = false;
-                    backoffMillis = settings.initialBackoffMillis();
                 } catch(IOException | RuntimeException e) {
                     //an unexpected exception is treated as a failed attempt, so it cannot end the reconnect loop for good
                     if(!failing && !closed) {
@@ -114,6 +115,11 @@ public class BackendSession implements Closeable {
                     if(!closed) {
                         Exception cause = transport.getLastException();
                         log.info("Connection to backend Electrum server lost for " + name + (cause == null ? "" : " (" + cause.getMessage() + ")") + ", reconnecting");
+                    }
+                    //only a connection that stayed up resets the backoff, so a backend that accepts and then drops connections, such as one
+                    //behind a proxy whose upstream is down, is retried with a growing delay rather than as soon as one that was healthy
+                    if(System.nanoTime() - connectedNanos >= TimeUnit.MILLISECONDS.toNanos(settings.maxBackoffMillis())) {
+                        backoffMillis = settings.initialBackoffMillis();
                     }
                 }
 
