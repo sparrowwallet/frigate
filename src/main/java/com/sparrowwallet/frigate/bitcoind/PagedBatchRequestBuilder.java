@@ -76,10 +76,14 @@ public class PagedBatchRequestBuilder<K, V> extends AbstractBuilder {
     }
 
     /**
-     * Validates, executes the request and processes the response
+     * Validates, executes the request and processes the response. A page with errors for some of its requests does not stop the rest, as
+     * when some of many transactions requested have left the mempool by the time their page is sent.
+     * @throws JsonRpcBatchException if any request failed, carrying the results of all those that succeeded, in every page
      */
+    @SuppressWarnings("unchecked")
     public Map<K, V> execute(int maxAttempts) throws Exception {
         Map<K, V> allResults = new HashMap<>();
+        Map<Object, ErrorMessage> allErrors = new HashMap<>();
         JsonRpcClient client = new JsonRpcClient(transport);
 
         List<List<Request<K>>> pages = Lists.partition(requests, getPageSize());
@@ -98,15 +102,12 @@ public class PagedBatchRequestBuilder<K, V> extends AbstractBuilder {
                         allResults.put(counterIdMap.get(pageEntry.getKey()), pageEntry.getValue());
                     }
                 } catch(JsonRpcBatchException e) {
-                    Map<Object, Object> mappedSuccesses = new HashMap<>();
                     for(Map.Entry<?, ?> successEntry : e.getSuccesses().entrySet()) {
-                        mappedSuccesses.put(counterIdMap.get((Long)successEntry.getKey()), successEntry.getValue());
+                        allResults.put(counterIdMap.get((Long)successEntry.getKey()), (V)successEntry.getValue());
                     }
-                    Map<Object, ErrorMessage> mappedErrors = new HashMap<>();
                     for(Map.Entry<?, ErrorMessage> errorEntry : e.getErrors().entrySet()) {
-                        mappedErrors.put(counterIdMap.get((Long)errorEntry.getKey()), errorEntry.getValue());
+                        allErrors.put(counterIdMap.get((Long)errorEntry.getKey()), errorEntry.getValue());
                     }
-                    throw new JsonRpcBatchException(e.getMessage(), mappedSuccesses, mappedErrors);
                 }
             } else {
                 BatchRequestBuilder<K, V> batchRequest = client.createBatchRequest().keysType(keysType).returnType(returnType);
@@ -120,11 +121,19 @@ public class PagedBatchRequestBuilder<K, V> extends AbstractBuilder {
                     }
                 }
 
-                Map<K, V> pageResult = new RetryLogic<Map<K, V>>(maxAttempts, RETRY_DELAY_SECS, List.of(IllegalStateException.class, IllegalArgumentException.class)).getResult(batchRequest::execute);
-                allResults.putAll(pageResult);
+                try {
+                    Map<K, V> pageResult = new RetryLogic<Map<K, V>>(maxAttempts, RETRY_DELAY_SECS, List.of(IllegalStateException.class, IllegalArgumentException.class)).getResult(batchRequest::execute);
+                    allResults.putAll(pageResult);
+                } catch(JsonRpcBatchException e) {
+                    e.getSuccesses().forEach((key, value) -> allResults.put((K)key, (V)value));
+                    allErrors.putAll(e.getErrors());
+                }
             }
         }
 
+        if(!allErrors.isEmpty()) {
+            throw new JsonRpcBatchException(allErrors.size() + " of " + requests.size() + " batched requests failed", allResults, allErrors);
+        }
         return allResults;
     }
 
