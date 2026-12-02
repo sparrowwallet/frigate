@@ -25,6 +25,8 @@ public record ServerStats(int sessions, int distinctIps, long scriptHashSubscrip
         if(!backendConfigured) {
             return null;
         }
+        //with no sessions there is no backend connection to report on: this is reported as connected, as any other wording would reveal that
+        //no client is connected
         return backendConnected == backendSessions ? "connected" : backendConnected == 0 ? "disconnected" : "partly disconnected";
     }
 
