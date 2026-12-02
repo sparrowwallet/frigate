@@ -200,9 +200,9 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
      * Clients from an excluded subnet are exempt from the batch size cap and pacing, but not from the batch response size cap.
      */
     private void handleRequest(String request, int maxBatchSize, int maxResponseBytes) throws InterruptedException {
-        //reject requests with null bytes or other control characters
+        //reject requests with null bytes or other control characters; logged at debug, as the session continues and a client could send any number
         if(request.indexOf(0) >= 0 || request.chars().anyMatch(c -> c < 32 && c != '\t' && c != '\r' && c != '\n')) {
-            log.warn("Rejecting malformed request with control characters");
+            log.debug("Rejecting malformed request with control characters");
             writeLine(PARSE_ERROR);
             return;
         }
