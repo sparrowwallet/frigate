@@ -39,6 +39,10 @@ public class DuckDBReadPool {
             File ufsecpExtensionFile = Storage.getUfsecpExtensionFile();
             stmt.execute("LOAD '" + ufsecpExtensionFile.getAbsolutePath() + "'");
             stmt.execute("SELECT ufsecp_set_cache_dir('" + Storage.getFrigateCacheDir().getAbsolutePath() + "')");
+        } catch(SQLException | RuntimeException e) {
+            //the pool is not created, so nothing else would close it, and an open connection holds the database file
+            closeQuietly(masterConnection);
+            throw e;
         }
 
         this.pool = new ArrayBlockingQueue<>(maxSize);
