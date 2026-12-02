@@ -6,7 +6,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
-public record VerboseBlock(String hash, int height, long time, List<VerboseTransaction> tx) {
+public record VerboseBlock(String hash, int height, long time, String previousblockhash, List<VerboseTransaction> tx) {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record VerboseTransaction(String txid, @JsonProperty("hex") String hex, List<VerboseVin> vin, List<VerboseVout> vout) {}
 

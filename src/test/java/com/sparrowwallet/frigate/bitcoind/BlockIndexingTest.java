@@ -154,6 +154,25 @@ public class BlockIndexingTest {
     }
 
     @Test
+    public void reorgWhileIndexingIsDetected() throws Exception {
+        bitcoind.tipHeight = 2;
+        start(new Index(1, false, 1000));
+
+        //block 3 is replaced just after it is fetched from the old chain, so block 4 comes from the new chain and does not follow it
+        bitcoind.afterGetBlock = height -> {
+            if(height == 3 && bitcoind.forkHeight == Integer.MAX_VALUE) {
+                bitcoind.forkHeight = 3;
+            }
+        };
+        bitcoind.tipHeight = 4;
+
+        await(() -> blocksIndex.getLastBlockIndexed() == 4 && reorgEvents.size() == 2);
+        assertEquals(List.of(new BlockReorgSyncStart(2), new BlockReorgSyncComplete(2)), reorgEvents);
+        assertArrayEquals(hashBytes(4, ALT_CHAIN), blocksIndex.getLastBlockHash());
+        assertTrue(bitcoind.hashesServed.contains(hash(3, ALT_CHAIN)), "the replaced block 3 was re-indexed");
+    }
+
+    @Test
     public void reorgReplacingTheBlockAReorgStartedFromIsDetected() throws Exception {
         start(new Index(1, false, 1000));
         bitcoind.tipHeight = 4;
@@ -249,6 +268,7 @@ public class BlockIndexingTest {
         private volatile int secondForkHeight = Integer.MAX_VALUE;
         private volatile boolean initialBlockDownload;
         private volatile Thread slowThread;
+        private volatile java.util.function.IntConsumer afterGetBlock = height -> {};
         private final Map<Integer, Integer> failGetBlock = new java.util.concurrent.ConcurrentHashMap<>();
         private final List<Integer> blocksServed = new CopyOnWriteArrayList<>();
         private final List<String> hashesServed = new CopyOnWriteArrayList<>();
@@ -296,8 +316,9 @@ public class BlockIndexingTest {
                         yield null;
                     }
                     blocksServed.add(height);
+                    afterGetBlock.accept(height);
                     hashesServed.add(params.get(0).asText());
-                    yield "{\"hash\":\"" + params.get(0).asText() + "\",\"height\":" + height + ",\"time\":1,\"tx\":[]}";
+                    yield "{\"hash\":\"" + params.get(0).asText() + "\",\"height\":" + height + ",\"time\":1,\"previousblockhash\":\"" + hashAt(height - 1) + "\",\"tx\":[]}";
                 }
                 case "getrawmempool", "getzmqnotifications" -> "[]";
                 default -> throw new IOException("Unexpected method " + method);

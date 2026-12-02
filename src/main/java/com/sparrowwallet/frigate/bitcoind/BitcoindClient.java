@@ -225,10 +225,12 @@ public class BitcoindClient {
             if(!Arrays.equals(indexedBlock.hash(), Sha256Hash.wrap(blockhash).getBytes())) {
                 //the block at the marker has been replaced, so the reorg starts below it, at the highest recent block that still matches
                 int reorgStartHeight = indexedBlock.height() - 1;
-                for(; reorgStartHeight >= indexedBlock.height() - MAX_REORG_DEPTH; reorgStartHeight--) {
+                for(; reorgStartHeight >= Math.max(0, indexedBlock.height() - MAX_REORG_DEPTH); reorgStartHeight--) {
+                    //a height with no recorded hash, as when the recentblocks file was lost, is treated as replaced: the reorg is real, as the
+                    //last block written was replaced, so removing and re-indexing a few blocks too many is better than leaving orphaned ones
                     String indexedBlockHash = recentBlocksMap.get(reorgStartHeight);
                     String reorgBlockhash = getBitcoindService().getBlockHash(reorgStartHeight);
-                    if(indexedBlockHash == null || indexedBlockHash.equals(reorgBlockhash)) {
+                    if(reorgBlockhash.equals(indexedBlockHash)) {
                         break;
                     }
                 }
@@ -301,12 +303,15 @@ public class BitcoindClient {
         int maxHeight = tip.height();
         int totalBlocks = maxHeight - startHeight + 1;
         long lastLogTime = System.currentTimeMillis();
+        Index.IndexedBlock lastIndexed = blocksIndex.getLastIndexedBlock();
+        Sha256Hash parentHash = lastIndexed != null && lastIndexed.height() == startHeight - 1 ? Sha256Hash.wrap(lastIndexed.hash()) : null;
 
         for(int i = startHeight; i <= maxHeight; i++) {
-            if(useGetBlockVerbose) {
-                indexBlockVerbose(i, hexFormat);
-            } else {
-                indexBlockLegacy(i, hexFormat);
+            parentHash = useGetBlockVerbose ? indexBlockVerbose(i, parentHash, hexFormat) : indexBlockLegacy(i, parentHash, hexFormat);
+            if(parentHash == null) {
+                //a block indexed below it has been replaced since: stopping here leaves it as the last block written, where the next poll detects the reorg
+                log.info("Block at height " + i + " does not follow the block indexed below it, stopping until the reorg is handled");
+                return;
             }
 
             long now = System.currentTimeMillis();
@@ -319,7 +324,11 @@ public class BitcoindClient {
         }
     }
 
-    private void indexBlockVerbose(int height, HexFormat hexFormat) {
+    /**
+     * @param parentHash the hash of the block indexed below this one, or null if it is not known
+     * @return the hash of the block indexed, or null if it does not follow the given parent, in which case nothing is written
+     */
+    private Sha256Hash indexBlockVerbose(int height, Sha256Hash parentHash, HexFormat hexFormat) {
         BitcoindClientService bitcoindService = getBitcoindService();
         String blockHash = withRetry(() -> bitcoindService.getBlockHash(height));
         if(height > tip.height() - MAX_REORG_DEPTH) {
@@ -327,6 +336,9 @@ public class BitcoindClient {
         }
 
         VerboseBlock vb = withRetry(() -> bitcoindService.getVerboseBlock(blockHash, 3));
+        if(parentHash != null && vb.previousblockhash() != null && !parentHash.equals(Sha256Hash.wrap(vb.previousblockhash()))) {
+            return null;
+        }
 
         Map<BlockTransaction, byte[]> eligibleTransactions = new LinkedHashMap<>();
         for(VerboseBlock.VerboseTransaction vtx : vb.tx()) {
@@ -364,8 +376,7 @@ public class BitcoindClient {
 
             if(missingPrevout) {
                 log.warn("getblock verbosity=3 returned no prevout for an input at height {} - falling back to legacy per-input fetch for this block", height);
-                indexBlockLegacy(height, hexFormat);
-                return;
+                return indexBlockLegacy(height, parentHash, hexFormat);
             }
 
             byte[] tweak = SilentPaymentUtils.getTweak(tx, spentScriptPubKeys, false);
@@ -376,9 +387,14 @@ public class BitcoindClient {
         }
 
         blocksIndex.addToIndex(height, Sha256Hash.wrap(blockHash).getBytes(), eligibleTransactions);
+        return Sha256Hash.wrap(blockHash);
     }
 
-    private void indexBlockLegacy(int height, HexFormat hexFormat) {
+    /**
+     * @param parentHash the hash of the block indexed below this one, or null if it is not known
+     * @return the hash of the block indexed, or null if it does not follow the given parent, in which case nothing is written
+     */
+    private Sha256Hash indexBlockLegacy(int height, Sha256Hash parentHash, HexFormat hexFormat) {
         BitcoindClientService bitcoindService = getBitcoindService();
         String blockHash = withRetry(() -> bitcoindService.getBlockHash(height));
         if(height > tip.height() - MAX_REORG_DEPTH) {
@@ -386,6 +402,9 @@ public class BitcoindClient {
         }
         String blockHex = withRetry(() -> (String)bitcoindService.getBlock(blockHash, 0));
         Block block = new Block(hexFormat.parseHex(blockHex));
+        if(parentHash != null && !parentHash.equals(block.getBlockHeader().getPrevBlockHash())) {
+            return null;
+        }
 
         Map<BlockTransaction, byte[]> eligibleTransactions = new LinkedHashMap<>();
         Map<HashIndex, Script> spentScriptPubKeys = new HashMap<>();
@@ -410,6 +429,7 @@ public class BitcoindClient {
         }
 
         blocksIndex.addToIndex(height, Sha256Hash.wrap(blockHash).getBytes(), eligibleTransactions);
+        return Sha256Hash.wrap(blockHash);
     }
 
     private synchronized void updateMempoolIndex() {
