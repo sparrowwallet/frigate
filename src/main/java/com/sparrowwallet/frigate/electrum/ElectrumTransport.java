@@ -251,7 +251,10 @@ public class ElectrumTransport implements Transport, Closeable {
      * bounded by a watchdog that closes the connection at the request timeout, failing the write.
      */
     private void writeRequest(Connection current, String request) throws IOException {
-        log.debug("> " + request);
+        if(log.isDebugEnabled()) {
+            //the silent payments requests the CLI sends carry the scan private key, so their parameters are not logged
+            log.debug("> " + (request.contains("\"blockchain.silentpayments.") ? "silent payments request, parameters omitted" : request));
+        }
 
         ScheduledFuture<?> watchdog = requestTimeoutMillis > 0 ? WRITE_WATCHDOG.schedule(current::close, requestTimeoutMillis, TimeUnit.MILLISECONDS) : null;
         current.out.println(request);
