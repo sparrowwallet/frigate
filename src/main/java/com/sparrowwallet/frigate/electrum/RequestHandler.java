@@ -225,7 +225,10 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
 
         try {
             String response = summary.items() > 0 ? handleBatch(request, maxResponseBytes) : rpcServer.handle(request, electrumServerService);
-            writeLine(response);
+            //a request without an id, or a batch of only those, has no response, which the JSON-RPC server returns as an empty string
+            if(!response.isEmpty()) {
+                writeLine(response);
+            }
         } finally {
             //statuses held for subscribes in this request can follow the response now it has been written
             heldForResponse.forEach(notifier::release);
