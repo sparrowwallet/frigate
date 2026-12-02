@@ -21,7 +21,6 @@ public class SingleDbManager extends AbstractDbManager {
     private DuckDBReadPool readPool;
     private boolean inWriteMode;
     private volatile boolean shutdown = false;
-    private volatile boolean writeOperationActive = false;
 
     public SingleDbManager(String connectionUrl) {
         super();
@@ -39,25 +38,26 @@ public class SingleDbManager extends AbstractDbManager {
 
         if(writerWaiting.availablePermits() == 0) {
             synchronized(this) {
-                while(writerWaiting.availablePermits() == 0) {
+                while(writerWaiting.availablePermits() == 0 && !shutdown) {
                     wait();
                 }
             }
         }
 
-        if(shutdown) {
-            throw new SQLException("Connection manager is shutting down");
-        }
-
         rwLock.readLock().lock();
+        DuckDBReadPool pool = null;
         Connection conn = null;
         try {
-            ensureReadMode();
-            conn = readPool.getConnection();
+            //checked under the lock, as close() takes the write lock: a read queued behind it must not reopen the database
+            if(shutdown) {
+                throw new SQLException("Connection manager is shutting down");
+            }
+            pool = ensureReadMode();
+            conn = pool.getConnection();
             return operation.execute(conn);
         } finally {
             if(conn != null) {
-                readPool.releaseConnection(conn);
+                pool.releaseConnection(conn);
             }
             rwLock.readLock().unlock();
         }
@@ -68,64 +68,50 @@ public class SingleDbManager extends AbstractDbManager {
             throw new SQLException("Connection manager is shutting down");
         }
 
-        writeOperationActive = true;
-
+        writerWaiting.acquire();
         try {
-            writerWaiting.acquire();
-
+            rwLock.writeLock().lock();
             try {
-                rwLock.writeLock().lock();
-                try {
-                    ensureWriteMode();
-                    return operation.execute(writeConnection);
-                } finally {
-                    rwLock.writeLock().unlock();
+                if(shutdown) {
+                    throw new SQLException("Connection manager is shutting down");
                 }
+                return operation.execute(ensureWriteMode());
             } finally {
-                writerWaiting.release();
-                synchronized(this) {
-                    notifyAll();
-                }
+                rwLock.writeLock().unlock();
             }
         } finally {
+            writerWaiting.release();
             synchronized(this) {
-                writeOperationActive = false;
                 notifyAll();
             }
         }
     }
 
-    private synchronized void ensureReadMode() throws SQLException {
+    /**
+     * Called with the read lock held, so no write is in progress and the write connection can be closed without waiting.
+     * @return the read pool to take a connection from, and to return it to
+     */
+    private synchronized DuckDBReadPool ensureReadMode() throws SQLException {
         if(inWriteMode || readPool == null) {
             log.debug("Switching to READ mode");
-            waitForWriteOperationToComplete();
             closeWriteConnection();
             createReadPool();
             inWriteMode = false;
         }
+        return readPool;
     }
 
-    private synchronized void ensureWriteMode() throws SQLException {
+    /**
+     * Called with the write lock held, so no read is in progress and the read pool can be closed.
+     */
+    private synchronized Connection ensureWriteMode() throws SQLException {
         if(!inWriteMode || writeConnection == null) {
             log.debug("Switching to WRITE mode");
             closeReadPool();
             createWriteConnection();
             inWriteMode = true;
         }
-    }
-
-    private void waitForWriteOperationToComplete() {
-        synchronized(this) {
-            while(writeOperationActive && !shutdown) {
-                try {
-                    log.debug("Waiting for active write operation to complete...");
-                    wait(1000); // Wait with timeout
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-        }
+        return writeConnection;
     }
 
     private void createReadPool() {
@@ -150,8 +136,6 @@ public class SingleDbManager extends AbstractDbManager {
 
     private void closeWriteConnection() throws SQLException {
         if(writeConnection != null) {
-            waitForWriteOperationToComplete();
-
             try {
                 if(!writeConnection.isClosed()) {
                     writeConnection.close();
@@ -178,48 +162,46 @@ public class SingleDbManager extends AbstractDbManager {
         close(30, TimeUnit.SECONDS);
     }
 
+    /**
+     * Stops new operations, then waits up to the timeout for those in progress to finish before closing the connections.
+     */
     public void close(long timeout, TimeUnit timeUnit) {
         log.debug("Starting graceful shutdown...");
         shutdown = true;
 
-        // Wake up any waiting threads
+        //wake reads waiting for a writer, so they see the shutdown
         synchronized(this) {
             notifyAll();
         }
 
-        // Wait for active write operation to complete
-        long timeoutMillis = timeUnit.toMillis(timeout);
-        long startTime = System.currentTimeMillis();
+        boolean locked = false;
+        try {
+            locked = rwLock.writeLock().tryLock(timeout, timeUnit);
+        } catch(InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if(!locked) {
+            log.error("Timed out waiting for database operations to finish, closing anyway");
+        }
 
-        synchronized(this) {
-            while(writeOperationActive && (System.currentTimeMillis() - startTime) < timeoutMillis) {
+        try {
+            synchronized(this) {
                 try {
-                    long remainingTime = timeoutMillis - (System.currentTimeMillis() - startTime);
-                    if(remainingTime > 0) {
-                        System.out.println("Waiting for active write operation to complete... " + "(" + remainingTime + "ms remaining)");
-                        wait(Math.min(1000, remainingTime));
-                    }
-                } catch(InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
+                    closeWriteConnection();
+                } catch(Exception e) {
+                    log.error("Error closing write connection", e);
+                }
+
+                try {
+                    closeReadPool();
+                } catch(Exception e) {
+                    log.error("Error closing read pool", e);
                 }
             }
-        }
-
-        if(writeOperationActive) {
-            log.error("Timeout exceeded, forcing shutdown with active write operation");
-        }
-
-        try {
-            closeWriteConnection();
-        } catch(Exception e) {
-            log.error("Error closing write connection", e);
-        }
-
-        try {
-            closeReadPool();
-        } catch(Exception e) {
-            log.error("Error closing read pool", e);
+        } finally {
+            if(locked) {
+                rwLock.writeLock().unlock();
+            }
         }
 
         log.debug("Shutdown complete");

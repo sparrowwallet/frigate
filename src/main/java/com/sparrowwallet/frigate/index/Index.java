@@ -159,19 +159,15 @@ public class Index {
         }
     }
 
-    private double pollScanProgress(byte[] scanKeyBytes) {
-        try {
-            return dbManager.executeRead(progressConnection -> {
-                try(PreparedStatement progressStmt = progressConnection.prepareStatement("SELECT ufsecp_progress(?)")) {
-                    progressStmt.setBytes(1, scanKeyBytes);
-                    ResultSet rs = progressStmt.executeQuery();
-                    if(rs.next()) {
-                        return getPolledProgress(rs.getDouble(1));
-                    }
-                    return 0.0d;
-                }
-            });
-        } catch(Exception e) {
+    private static double pollScanProgress(Connection progressConnection, byte[] scanKeyBytes) {
+        try(PreparedStatement progressStmt = progressConnection.prepareStatement("SELECT ufsecp_progress(?)")) {
+            progressStmt.setBytes(1, scanKeyBytes);
+            ResultSet rs = progressStmt.executeQuery();
+            if(rs.next()) {
+                return getPolledProgress(rs.getDouble(1));
+            }
+            return 0.0d;
+        } catch(SQLException e) {
             return 0.0d;
         }
     }
@@ -474,8 +470,11 @@ public class Index {
                     bindParameters(statement, scanAddress, subscription, startHeight, endHeight, mempoolTxids, isHistorical, totalRows);
 
                     if(isHistorical) {
-                        try(ScheduledThreadPoolExecutor queryProgressExecutor = new ScheduledThreadPoolExecutor(2, PROGRESS_THREAD_FACTORY)) {
-                            //apart from the progress poll, which can be held up by a queued writer, and repeated, as a cancel before the query starts is lost
+                        //the poll has its own connection, taken while this scan holds the read lock, rather than a read of its own: a read from another
+                        //thread queues behind any waiting writer, which waits for this scan, which waits for the poll
+                        try(Connection progressConnection = connection.unwrap(DuckDBConnection.class).duplicate();
+                            ScheduledThreadPoolExecutor queryProgressExecutor = new ScheduledThreadPoolExecutor(2, PROGRESS_THREAD_FACTORY)) {
+                            //apart from the progress poll, so a slow poll cannot delay it, and repeated, as a cancel before the query starts is lost
                             queryProgressExecutor.scheduleWithFixedDelay(() -> {
                                 try {
                                     if(dbManager.isShutdown() || isUnsubscribed(scanAddress, subscriptionStatusRef) || cancelled.getAsBoolean()) {
@@ -491,7 +490,7 @@ public class Index {
                                         return;
                                     }
 
-                                    double progress = pollScanProgress(scanKeyBytes);
+                                    double progress = pollScanProgress(progressConnection, scanKeyBytes);
 
                                     if(queryProgressExecutor.isShutdown()) {
                                         return;
@@ -516,7 +515,7 @@ public class Index {
                             try {
                                 drainResultSet(statement.executeQuery(), queue);
                             } finally {
-                                //interrupt any parked progress poll - the implicit close() doesn't, which deadlocks against a queued writer
+                                //interrupt a progress poll in progress, which the implicit close() would wait for
                                 queryProgressExecutor.shutdownNow();
                             }
                         }
