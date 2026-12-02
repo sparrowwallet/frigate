@@ -1,7 +1,7 @@
 plugins {
     id 'application'
     id 'org.gradlex.extra-java-module-info' version '1.13.1'
-    id 'org.beryx.jlink' version '3.2.1'
+    id 'org.beryx.jlink' version '4.0.2'
 }
 
 def os = org.gradle.internal.os.OperatingSystem.current()
