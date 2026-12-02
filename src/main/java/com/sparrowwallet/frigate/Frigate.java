@@ -167,12 +167,16 @@ public class Frigate {
             System.exit(0);
         }
 
+        //the home folder is set first: logging starts with the first logger, setting the log level included, and places its file under the home folder then
+        if(args.dir != null) {
+            System.setProperty(APP_HOME_PROPERTY, args.dir);
+        }
+
         if(args.level != null) {
             Drongo.setRootLogLevel(args.level);
         }
 
         if(args.dir != null) {
-            System.setProperty(APP_HOME_PROPERTY, args.dir);
             getLogger().info("Using configured Frigate home folder of " + args.dir);
         }
 
