@@ -155,7 +155,7 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
                     break;
                 } catch(LineTooLongException e) {
                     //recovery inside an oversized line is not meaningfully possible, so report it and disconnect
-                    log.warn("Disconnecting client " + clientSocket.getRemoteSocketAddress() + ": request exceeds " + e.getMaxLineBytes() + " bytes");
+                    log.warn("Disconnecting client: request exceeds " + e.getMaxLineBytes() + " bytes");
                     rejectOversizedRequest();
                     break;
                 }

@@ -113,7 +113,7 @@ public class IndexQuerier {
                     }
                 }
             } catch(Throwable t) {
-                log.error("History scan task failed for " + scanAddress + " (start=" + startHeight + ", end=" + endHeight + ")", t);
+                log.error("History scan task failed (start=" + startHeight + ", end=" + endHeight + ")", t);
                 if(!cancelled.getAsBoolean()) {
                     disconnect(subscriptionStatusRef);
                 }
@@ -144,7 +144,7 @@ public class IndexQuerier {
                         history.addAll(getMempoolHistory(scanAddress, null, subscriptionStatusRef, notificationSubscription, cancelled));
                     } catch(Throwable t) {
                         //the transactions found in the new blocks can still be sent
-                        log.error("Mempool scan failed for " + scanAddress, t);
+                        log.error("Mempool scan failed", t);
                     }
 
                     notifyLive(history, subscriptionStatusRef, notificationSubscription, cancelled);
@@ -155,7 +155,7 @@ public class IndexQuerier {
                     }
                 }
             } catch(Throwable t) {
-                log.error("Blocks scan task failed for " + scanAddress, t);
+                log.error("Blocks scan task failed", t);
             }
         });
     }
@@ -177,7 +177,7 @@ public class IndexQuerier {
                 List<SilentPaymentsTxEntry> history = getMempoolHistory(scanAddress, mempoolTxids, subscriptionStatusRef, notificationSubscription, cancelled);
                 notifyLive(history, subscriptionStatusRef, notificationSubscription, cancelled);
             } catch(Throwable t) {
-                log.error("Mempool scan task failed for " + scanAddress, t);
+                log.error("Mempool scan task failed", t);
             }
         });
     }
