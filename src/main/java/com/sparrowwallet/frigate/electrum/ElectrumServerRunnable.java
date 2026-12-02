@@ -40,6 +40,11 @@ public class ElectrumServerRunnable implements Runnable {
     private static final int LISTEN_BACKLOG = 50;
     private static final Duration FORCE_CLOSE_WAIT = Duration.ofSeconds(2);
     private static final long SHUTDOWN_POLL_MILLIS = 20;
+    //the pause after an accept error doubles from the first to the last while errors continue
+    private static final long FIRST_ACCEPT_RETRY_MILLIS = 50;
+    private static final long MAX_ACCEPT_RETRY_MILLIS = 1600;
+    //accept errors are logged at error at most this often, as they can alternate with successful accepts while file descriptors run out
+    private static final long ACCEPT_ERROR_LOG_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
 
     private static final Set<String> ALLOWED_TLS_PROTOCOLS = Set.of("TLSv1.2", "TLSv1.3");
 
@@ -140,16 +145,35 @@ public class ElectrumServerRunnable implements Runnable {
     }
 
     private void acceptLoop(ServerSocket serverSocket) {
+        long retryMillis = 0;
+        Long errorLoggedNanos = null;
         while(!stopped) {
             Socket clientSocket;
             try {
                 clientSocket = serverSocket.accept();
+                retryMillis = 0;
             } catch(IOException e) {
-                if(stopped) {
+                if(stopped || serverSocket.isClosed()) {
                     return;
                 }
-                log.error("Error accepting client connection on port " + serverSocket.getLocalPort(), e);
-                return;
+                //usually temporary, such as running out of file descriptors under load, so keep accepting once it passes, backing off so a
+                //persistent error does not spin
+                String message = "Error accepting client connection on port " + serverSocket.getLocalPort();
+                long now = System.nanoTime();
+                if(errorLoggedNanos == null || now - errorLoggedNanos >= ACCEPT_ERROR_LOG_INTERVAL_NANOS) {
+                    log.error(message + ", retrying", e);
+                    errorLoggedNanos = now;
+                } else {
+                    log.debug(message, e);
+                }
+                retryMillis = retryMillis == 0 ? FIRST_ACCEPT_RETRY_MILLIS : Math.min(retryMillis * 2, MAX_ACCEPT_RETRY_MILLIS);
+                try {
+                    Thread.sleep(retryMillis);
+                } catch(InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                continue;
             }
 
             ConnectionGate.IpKey ipKey = connectionGate.tryAcquire(clientSocket.getInetAddress());
