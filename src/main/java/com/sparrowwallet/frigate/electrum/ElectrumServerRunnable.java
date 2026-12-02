@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -90,6 +91,11 @@ public class ElectrumServerRunnable implements Runnable {
         if(adminPort > 0) {
             try {
                 this.adminServer = new AdminServer(adminPort, this::getAdminInfo);
+            } catch(BindException e) {
+                stop();
+                //not passed on as the cause, which the startup error handling would report as an Electrum listener in use
+                throw new ConfigurationException("Admin port " + adminPort + " is already in use. Another Frigate instance may be running, "
+                        + "or change adminPort under [server] in config.toml.");
             } catch(IOException e) {
                 stop();
                 throw new RuntimeException("Cannot open admin port " + adminPort, e);
