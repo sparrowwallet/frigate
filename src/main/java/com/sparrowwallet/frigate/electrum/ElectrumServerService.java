@@ -318,7 +318,7 @@ public class ElectrumServerService {
     }
 
     @JsonRpcMethod("blockchain.scripthash.unsubscribe")
-    public String unsubscribeScriptHash(@JsonRpcParam("scripthash") String scriptHash) {
+    public boolean unsubscribeScriptHash(@JsonRpcParam("scripthash") String scriptHash) {
         checkVersionNegotiated();
         if(electrumBackendService != null) {
             requestHandler.unsubscribeScriptHash(scriptHash);

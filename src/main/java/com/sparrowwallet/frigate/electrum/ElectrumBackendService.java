@@ -35,7 +35,7 @@ public interface ElectrumBackendService {
     String subscribeScriptHash(@JsonRpcParam("scripthash") String scriptHash);
 
     @JsonRpcMethod("blockchain.scripthash.unsubscribe")
-    String unsubscribeScriptHash(@JsonRpcParam("scripthash") String scriptHash);
+    boolean unsubscribeScriptHash(@JsonRpcParam("scripthash") String scriptHash);
 
     @JsonRpcMethod("blockchain.scripthash.get_balance")
     ScriptHashBalance getBalance(@JsonRpcParam("scripthash") String scriptHash);

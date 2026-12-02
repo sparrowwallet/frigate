@@ -229,7 +229,7 @@ public class ElectrumSessionIntegrationTest {
         subscribe(client, scriptHash(1));
 
         JsonNode unsubscribe = client.request("blockchain.scripthash.unsubscribe", scriptHash(0));
-        assertTrue(unsubscribe.path("result").asBoolean());
+        assertTrue(unsubscribe.path("result").isBoolean() && unsubscribe.path("result").booleanValue(), unsubscribe.toString());
 
         //a backend that still notifies the unsubscribed scripthash is ignored
         backend.notifyAllConnections(scriptHash(0), status(0));
