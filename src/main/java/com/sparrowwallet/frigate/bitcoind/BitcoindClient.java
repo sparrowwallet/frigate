@@ -504,16 +504,27 @@ public class BitcoindClient {
             return;
         }
 
-        ingestMempoolTxFromHex(txid, txHex, spentScriptPubKeys, eligibleTransactions, hexFormat);
+        BlockTransaction blkTx = ingestMempoolTxFromHex(txid, txHex, spentScriptPubKeys, eligibleTransactions, hexFormat);
+        if(blkTx != null) {
+            //with txindex, getrawtransaction also returns a transaction mined since its event was published, as when this consumer is behind,
+            //and its block may already have been scanned: indexing it at height 0 would notify it again as unconfirmed
+            try {
+                getBitcoindService().getMempoolEntry(txid.toString());
+            } catch(JsonRpcException e) {
+                eligibleTransactions.remove(blkTx);
+                mempoolTxIds.remove(txid);
+            }
+        }
     }
 
     /**
      * Ingest an already-fetched mempool transaction. Idempotent — gated on an atomic insert into {@link #mempoolTxIds},
      * so a txid already ingested (via ZMQ or the safety-net diff) is skipped.
+     * @return the transaction added to eligibleTransactions, or null if it was not eligible or already ingested
      */
-    private void ingestMempoolTxFromHex(Sha256Hash txid, String txHex, Map<HashIndex, Script> spentScriptPubKeys, Map<BlockTransaction, byte[]> eligibleTransactions, HexFormat hexFormat) {
+    private BlockTransaction ingestMempoolTxFromHex(Sha256Hash txid, String txHex, Map<HashIndex, Script> spentScriptPubKeys, Map<BlockTransaction, byte[]> eligibleTransactions, HexFormat hexFormat) {
         if(!mempoolTxIds.add(txid)) {
-            return;
+            return null;
         }
 
         try {
@@ -534,6 +545,7 @@ public class BitcoindClient {
                 if(tweak != null) {
                     BlockTransaction blkTx = new BlockTransaction(tx.getTxId(), 0, null, 0L, tx, null);
                     eligibleTransactions.put(blkTx, SilentPaymentUtils.getSecp256k1PubKey(tweak));
+                    return blkTx;
                 }
             }
         } catch(SpentTransactionNotFoundException e) {
@@ -546,6 +558,8 @@ public class BitcoindClient {
             mempoolTxIds.remove(txid);
             throw e;
         }
+
+        return null;
     }
 
     private boolean isLoopbackBitcoind() {
