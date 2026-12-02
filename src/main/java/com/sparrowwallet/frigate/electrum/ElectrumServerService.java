@@ -22,6 +22,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.util.*;
 
 @JsonRpcService
@@ -48,10 +50,27 @@ public class ElectrumServerService {
 
         if(backendTransport != null) {
             JsonRpcClient jsonRpcClient = new JsonRpcClient(backendTransport);
-            this.electrumBackendService = jsonRpcClient.onDemand(ElectrumBackendService.class);
+            this.electrumBackendService = relayingErrors(jsonRpcClient.onDemand(ElectrumBackendService.class));
         } else {
             electrumBackendService = null;
         }
+    }
+
+    /**
+     * Wraps the backend so an error it returns reaches the client with the backend's code and message, rather than as a generic internal error.
+     */
+    private static ElectrumBackendService relayingErrors(ElectrumBackendService backend) {
+        Class<?>[] interfaces = {ElectrumBackendService.class};
+        return (ElectrumBackendService)Proxy.newProxyInstance(ElectrumBackendService.class.getClassLoader(), interfaces, (proxy, method, args) -> {
+            try {
+                return method.invoke(backend, args);
+            } catch(InvocationTargetException e) {
+                if(e.getCause() instanceof JsonRpcException jsonRpcException && jsonRpcException.getErrorMessage() != null) {
+                    throw BackendErrorException.of(jsonRpcException);
+                }
+                throw e.getCause();
+            }
+        });
     }
 
     /**

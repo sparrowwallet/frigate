@@ -328,6 +328,18 @@ public class ElectrumSessionIntegrationTest {
     }
 
     @Test
+    public void backendErrorIsRelayedWithItsCodeAndMessage() throws Exception {
+        //the backend refuses a version it does not support with its own error
+        backend.setMaxProtocolVersion("1.3");
+        TestElectrumClient client = new TestElectrumClient(new Socket(), server.getTcpLocalPort(), 0);
+        clients.add(client);
+
+        JsonNode error = client.request("server.version", "TestWallet", "1.4").path("error");
+        assertEquals(1, error.path("code").asInt(), error.toString());
+        assertEquals("unsupported protocol version", error.path("message").asText());
+    }
+
+    @Test
     public void versionRequestWithinFrigatesRangeIsForwardedUnchanged() throws Exception {
         backend.setMaxProtocolVersion("1.7");
         connectClient();
