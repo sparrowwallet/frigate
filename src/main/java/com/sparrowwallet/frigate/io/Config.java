@@ -4,7 +4,9 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.toml.TomlMapper;
@@ -16,6 +18,8 @@ import java.io.*;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_EMPTY)
@@ -53,6 +57,10 @@ public class Config {
         return new File(Storage.getFrigateDir(), JSON_CONFIG_FILENAME);
     }
 
+    /**
+     * @throws ConfigurationException if config.toml exists but cannot be read, rather than starting with defaults the operator did not choose,
+     * such as a plaintext listener, a new index or default limits
+     */
     private static Config load() {
         File tomlFile = getTomlConfigFile();
         File jsonFile = getJsonConfigFile();
@@ -60,11 +68,10 @@ public class Config {
         if(tomlFile.exists()) {
             try {
                 Config config = tomlMapper.readValue(tomlFile, Config.class);
-                if(config != null) {
-                    return config;
-                }
-            } catch(Exception e) {
-                log.error("Error reading " + tomlFile.getAbsolutePath(), e);
+                //an empty file is valid
+                return config != null ? config : new Config();
+            } catch(IOException e) {
+                throw new ConfigurationException("Cannot read " + tomlFile.getAbsolutePath() + ": " + describe(e), e);
             }
         } else if(jsonFile.exists()) {
             try {
@@ -88,6 +95,25 @@ public class Config {
         }
 
         return new Config();
+    }
+
+    /**
+     * @return the problem, with the setting or the line where it was found
+     */
+    private static String describe(IOException e) {
+        if(!(e instanceof JsonProcessingException processingException)) {
+            return e.getMessage();
+        }
+
+        StringBuilder description = new StringBuilder(processingException.getOriginalMessage());
+        if(e instanceof JsonMappingException mappingException && !mappingException.getPath().isEmpty()) {
+            description.append(" (setting ").append(mappingException.getPath().stream().map(JsonMappingException.Reference::getFieldName)
+                    .filter(Objects::nonNull).collect(Collectors.joining("."))).append(")");
+        } else if(processingException.getLocation() != null && processingException.getLocation().getLineNr() > 0) {
+            description.append(" (line ").append(processingException.getLocation().getLineNr()).append(", column ")
+                    .append(processingException.getLocation().getColumnNr()).append(")");
+        }
+        return description.toString();
     }
 
     private static Config migrateFromJson(File jsonFile) throws IOException {
