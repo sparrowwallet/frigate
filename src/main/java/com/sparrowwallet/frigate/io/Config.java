@@ -15,8 +15,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
-import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -114,6 +114,23 @@ public class Config {
                     .append(processingException.getLocation().getColumnNr()).append(")");
         }
         return description.toString();
+    }
+
+    /**
+     * @return the constant the value names, in any case, or null if the value is null
+     * @throws ConfigurationException if it names none
+     */
+    private static <E extends Enum<E>> E parseEnum(Class<E> type, String setting, String value) {
+        if(value == null) {
+            return null;
+        }
+        for(E constant : type.getEnumConstants()) {
+            if(constant.name().equalsIgnoreCase(value.trim())) {
+                return constant;
+            }
+        }
+        throw new ConfigurationException(setting + " must be one of " + Arrays.stream(type.getEnumConstants()).map(Enum::name).collect(Collectors.joining(", "))
+                + " (got: " + value + ")");
     }
 
     private static Config migrateFromJson(File jsonFile) throws IOException {
@@ -317,20 +334,17 @@ public class Config {
             return authType;
         }
 
+        /**
+         * @throws ConfigurationException if the value is not a known auth type, rather than falling back to the default
+         */
         public void setAuthType(String authType) {
+            parseEnum(CoreAuthType.class, "authType", authType);
             this.authType = authType;
         }
 
         @JsonIgnore
         public CoreAuthType getAuthTypeEnum() {
-            if(authType == null) {
-                return null;
-            }
-            try {
-                return CoreAuthType.valueOf(authType);
-            } catch(Exception e) {
-                return null;
-            }
+            return parseEnum(CoreAuthType.class, "authType", authType);
         }
 
         public String getDataDir() {
@@ -475,21 +489,20 @@ public class Config {
 
         @JsonIgnore
         public ComputeBackend getComputeBackendEnum() {
-            if(computeBackend == null) {
-                return ComputeBackend.AUTO;
-            }
-            try {
-                return ComputeBackend.valueOf(computeBackend);
-            } catch(Exception e) {
-                return ComputeBackend.AUTO;
-            }
+            ComputeBackend backend = parseEnum(ComputeBackend.class, "computeBackend", computeBackend);
+            return backend != null ? backend : ComputeBackend.AUTO;
         }
 
         public String getComputeBackend() {
             return computeBackend;
         }
 
+        /**
+         * @throws ConfigurationException if the value is not a known backend, rather than falling back to AUTO, which would skip the check that a
+         * GPU is present
+         */
         public void setComputeBackend(String computeBackend) {
+            parseEnum(ComputeBackend.class, "computeBackend", computeBackend);
             this.computeBackend = computeBackend;
         }
 

@@ -64,6 +64,13 @@ public class ConfigLoadTest {
     }
 
     @Test
+    public void enumSettingsAreReadInAnyCase() throws Exception {
+        Config config = load(CONFIG + "\n[core]\nauthType = \"userpass\"\n\n[scan]\ncomputeBackend = \"gpu\"\n");
+        assertEquals(CoreAuthType.USERPASS, config.getCore().getAuthTypeEnum());
+        assertEquals(ComputeBackend.GPU, config.getScan().getComputeBackendEnum());
+    }
+
+    @Test
     public void emptyConfigUsesDefaults() throws Exception {
         assertEquals(Config.LimitsConfig.DEFAULT_MAX_CONNECTIONS, load("").getLimits().getMaxConnections());
     }
@@ -73,6 +80,7 @@ public class ConfigLoadTest {
         assertTrue(loadError(CONFIG + "bannerFile = \"unclosed\n").contains("(line 7, column"), "syntax error");
         assertTrue(loadError(CONFIG.replace("maxConnections = 7", "maxConnections = \"seven\"")).endsWith("(setting limits.maxConnections)"), "wrong type");
         assertTrue(loadError(CONFIG.replace("[server]", "[server]\nhost = 5")).contains("'host' under [server] must be a string"), "invalid value");
+        assertTrue(loadError(CONFIG + "\n[scan]\ncomputeBackend = \"GPUU\"\n").contains("computeBackend must be one of AUTO, GPU, CPU (got: GPUU)"), "unknown backend");
         //nothing was loaded, so a later attempt reads the file again
         assertThrows(ConfigurationException.class, Config::get);
     }
