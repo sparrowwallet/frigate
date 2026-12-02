@@ -225,6 +225,30 @@ public class Index {
         }
     }
 
+    /**
+     * @return the height and hash of the last block written, read together, or null if no block hash is stored (none written yet, or
+     * cleared by a removal) or it could not be read
+     */
+    public IndexedBlock getLastIndexedBlock() {
+        try {
+            return dbManager.executeRead(connection -> {
+                try(PreparedStatement statement = connection.prepareStatement("SELECT height, block_hash FROM " + INDEXED_BLOCK_TABLE)) {
+                    ResultSet resultSet = statement.executeQuery();
+                    if(!resultSet.next()) {
+                        return null;
+                    }
+                    byte[] hash = resultSet.getBytes(2);
+                    return hash == null || hash.length == 0 ? null : new IndexedBlock(resultSet.getInt(1), hash);
+                }
+            });
+        } catch(Exception e) {
+            log.error("Error getting last indexed block", e);
+            return null;
+        }
+    }
+
+    public record IndexedBlock(int height, byte[] hash) {}
+
     public byte[] getLastBlockHash() {
         try {
             return dbManager.executeRead(connection -> {
@@ -243,6 +267,10 @@ public class Index {
         }
     }
 
+    /**
+     * Writes a block's eligible transactions and advances the marker to its height, or adds mempool transactions, in one transaction.
+     * @throws IllegalStateException if the database write failed; nothing is written if this or any other exception is thrown
+     */
     public void addToIndex(int height, byte[] blockHash, Map<BlockTransaction, byte[]> transactions) {
         if(dbManager.isShutdown()) {
             return;
@@ -250,7 +278,7 @@ public class Index {
 
         int fromBlockHeight = lastBlockIndexed.get();
         try {
-            int newLastBlockIndexed = dbManager.executeWrite(connection -> {
+            int newLastBlockIndexed = dbManager.executeWrite(connection -> inTransaction(connection, () -> {
                 if(!transactions.isEmpty()) {
                     DuckDBConnection duckDBConnection = (DuckDBConnection)connection;
                     try(DuckDBAppender appender = duckDBConnection.createAppender(DuckDBConnection.DEFAULT_SCHEMA, TWEAK_TABLE)) {
@@ -304,7 +332,7 @@ public class Index {
                 }
 
                 return height;
-            });
+            }));
             lastBlockIndexed.set(newLastBlockIndexed);
 
             if(transactions.isEmpty()) {
@@ -314,8 +342,8 @@ public class Index {
             } else {
                 Frigate.getEventBus().post(new SilentPaymentsBlocksIndexUpdate(fromBlockHeight + 1, newLastBlockIndexed, transactions.size()));
             }
-        } catch(Exception e) {
-            log.error("Error adding to index", e);
+        } catch(SQLException | InterruptedException e) {
+            throw writeFailure("Error adding to index", e);
         }
     }
 
@@ -331,49 +359,48 @@ public class Index {
         return getHashPrefix(P0.getPubKeyXCoord(), 0);
     }
 
-    public void removeFromIndex(int startHeight) {
+    /**
+     * Removes the blocks from the given height, lowering the marker to the height below. The marker is never raised, so a removal above it
+     * cannot mark blocks as indexed that were not.
+     * @param markerHash the hash of the block below startHeight, which the marker then names, or null if it is not known
+     * @throws IllegalStateException if the database write failed; nothing is removed if this or any other exception is thrown
+     */
+    public void removeFromIndex(int startHeight, byte[] markerHash) {
         if(dbManager.isShutdown()) {
             return;
         }
 
         try {
-            dbManager.executeWrite(connection -> {
-                boolean prevAutoCommit = connection.getAutoCommit();
-                connection.setAutoCommit(false);
-                try {
-                    try(PreparedStatement deleteTweak = connection.prepareStatement("DELETE FROM " + TWEAK_TABLE + " WHERE height >= ?")) {
-                        deleteTweak.setInt(1, startHeight);
-                        deleteTweak.execute();
-                    }
-                    //hash applied to the original (higher) marker height — clear it so the startup hash check is a no-op until the first re-indexed block writes a real hash
-                    try(PreparedStatement updateMarker = connection.prepareStatement("INSERT INTO " + INDEXED_BLOCK_TABLE + " (height, block_hash) VALUES (?, ?) " +
-                            "ON CONFLICT (singleton) DO UPDATE SET height = excluded.height, block_hash = excluded.block_hash")) {
-                        updateMarker.setInt(1, Math.max(0, startHeight - 1));
-                        updateMarker.setBytes(2, new byte[0]);
-                        updateMarker.executeUpdate();
-                    }
-                    connection.commit();
-                    return true;
-                } catch(SQLException e) {
-                    connection.rollback();
-                    throw e;
-                } finally {
-                    connection.setAutoCommit(prevAutoCommit);
+            dbManager.executeWrite(connection -> inTransaction(connection, () -> {
+                try(PreparedStatement deleteTweak = connection.prepareStatement("DELETE FROM " + TWEAK_TABLE + " WHERE height >= ?")) {
+                    deleteTweak.setInt(1, startHeight);
+                    deleteTweak.execute();
                 }
-            });
+                //an unknown hash is stored as empty, which turns off the hash checks until the next block is written
+                try(PreparedStatement updateMarker = connection.prepareStatement("UPDATE " + INDEXED_BLOCK_TABLE + " SET height = ?, block_hash = ? WHERE height > ?")) {
+                    updateMarker.setInt(1, Math.max(0, startHeight - 1));
+                    updateMarker.setBytes(2, markerHash != null ? markerHash : new byte[0]);
+                    updateMarker.setInt(3, Math.max(0, startHeight - 1));
+                    updateMarker.executeUpdate();
+                }
+                return true;
+            }));
             lastBlockIndexed.accumulateAndGet(startHeight - 1, Math::min);
-        } catch(Exception e) {
-            log.error("Error removing from index", e);
+        } catch(SQLException | InterruptedException e) {
+            throw writeFailure("Error removing from index", e);
         }
     }
 
+    /**
+     * @throws IllegalStateException if the database write failed; nothing is removed if this or any other exception is thrown
+     */
     public void removeFromIndex(Set<Sha256Hash> txIds) {
         if(dbManager.isShutdown()) {
             return;
         }
 
         try {
-            dbManager.executeWrite(connection -> {
+            dbManager.executeWrite(connection -> inTransaction(connection, () -> {
                 try(PreparedStatement statement = connection.prepareStatement("DELETE FROM " + TWEAK_TABLE + " WHERE txid = ?")) {
                     for(Sha256Hash txId : txIds) {
                         statement.setBytes(1, txId.getBytes());
@@ -383,12 +410,43 @@ public class Index {
                     statement.executeBatch();
                     return txIds.size();
                 }
-            });
+            }));
 
             Frigate.getEventBus().post(new SilentPaymentsMempoolIndexRemoved(txIds));
-        } catch(Exception e) {
-            log.error("Error removing from index", e);
+        } catch(SQLException | InterruptedException e) {
+            throw writeFailure("Error removing from index", e);
         }
+    }
+
+    @FunctionalInterface
+    private interface SqlWork<T> {
+        T run() throws SQLException;
+    }
+
+    private static <T> T inTransaction(Connection connection, SqlWork<T> work) throws SQLException {
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            T result = work.run();
+            connection.commit();
+            return result;
+        } catch(SQLException | RuntimeException e) {
+            try {
+                connection.rollback();
+            } catch(SQLException rollbackException) {
+                e.addSuppressed(rollbackException);
+            }
+            throw e;
+        } finally {
+            connection.setAutoCommit(autoCommit);
+        }
+    }
+
+    private static IllegalStateException writeFailure(String message, Exception e) {
+        if(e instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+        }
+        return new IllegalStateException(message, e);
     }
 
     /**

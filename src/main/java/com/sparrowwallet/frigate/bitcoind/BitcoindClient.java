@@ -49,6 +49,7 @@ public class BitcoindClient {
     private static final long FLUSH_DEBOUNCE_MS = 100;
     private static final long ZMQ_MEMPOOL_DIFF_INTERVAL_MS = 30_000;
     private static final long POLL_MEMPOOL_DIFF_INTERVAL_MS = 5_000;
+    private static final long POLL_PERIOD_MS = 5_000;
     private static final long ZMQ_STALENESS_THRESHOLD_MS = 60_000;
     private static final int RPC_RETRY_ATTEMPTS = 5;
     private static final long RPC_RETRY_DELAY_MS = 5_000;
@@ -73,6 +74,8 @@ public class BitcoindClient {
     private boolean syncing;
 
     private volatile boolean stopped;
+    //the poll indexes nothing until initialize() has done the initial indexing, which repairs and checks the index first
+    private volatile boolean initialized;
 
     private volatile ZContext zmqContext;
     private volatile Thread zmqSubscriberThread;
@@ -85,12 +88,21 @@ public class BitcoindClient {
     private final Map<HashIndex, byte[]> scriptPubKeyCache;
     private final Set<Sha256Hash> mempoolTxIds = ConcurrentHashMap.newKeySet();
     private final RecentBlocksMap recentBlocksMap = new RecentBlocksMap(MAX_REORG_DEPTH);
+    private final long pollPeriodMillis;
 
     public BitcoindClient(Index blocksIndex, Index mempoolIndex) {
         this(blocksIndex, mempoolIndex, buildDefaultTransport());
     }
 
     BitcoindClient(Index blocksIndex, Index mempoolIndex, BitcoindTransport bitcoindTransport) {
+        this(blocksIndex, mempoolIndex, bitcoindTransport, POLL_PERIOD_MS);
+    }
+
+    /**
+     * @param pollPeriodMillis how often to poll bitcoind for new blocks, which tests shorten
+     */
+    BitcoindClient(Index blocksIndex, Index mempoolIndex, BitcoindTransport bitcoindTransport, long pollPeriodMillis) {
+        this.pollPeriodMillis = pollPeriodMillis;
         this.bitcoindTransport = bitcoindTransport;
         this.jsonRpcClient = new JsonRpcClient(bitcoindTransport);
         this.blocksIndex = blocksIndex;
@@ -141,7 +153,7 @@ public class BitcoindClient {
 
         VerboseBlockHeader blockHeader = getBitcoindService().getBlockHeader(blockchainInfo.bestblockhash());
         tip = blockHeader.getBlockHeader();
-        timer.schedule(new PollTask(), 5000, 5000);
+        timer.schedule(new PollTask(), pollPeriodMillis, pollPeriodMillis);
 
         if(blockchainInfo.initialblockdownload() && networkInfo.networkactive()) {
             log.info("Waiting for sync to complete...");
@@ -170,39 +182,12 @@ public class BitcoindClient {
         lastBlock = blockchainInfo.bestblockhash();
         publishTip();
 
-        blocksIndex.repairOrphanTweaks();
-
-        int markerHeight = blocksIndex.getLastBlockIndexed();
-        byte[] storedHash = blocksIndex.getLastBlockHash();
-        if(markerHeight > 0 && storedHash != null) {
-            String currentHashHex = getBitcoindService().getBlockHash(markerHeight);
-            byte[] currentHash = Sha256Hash.wrap(currentHashHex).getBytes();
-            if(!Arrays.equals(storedHash, currentHash)) {
-                int rollbackTo = Math.max(0, markerHeight - MAX_REORG_DEPTH);
-                log.info("Stored block hash at height {} does not match bitcoind - rolling back to height {} and re-indexing", markerHeight, rollbackTo);
-                blocksIndex.removeFromIndex(rollbackTo + 1);
-            }
-        }
-
-        int startHeight = blocksIndex.getLastBlockIndexed() + 1;
-        int endHeight = tip.height();
-        int blocksToIndex = endHeight - startHeight + 1;
-        if(blocksToIndex > 0) {
-            log.info("Indexing {} blocks ({} to {})...", blocksToIndex, startHeight, endHeight);
-        } else {
-            log.info("Block index is up to date");
-        }
-        long startTime = System.currentTimeMillis();
-        updateBlocksIndex();
-        if(blocksToIndex > 0) {
-            long elapsedMs = System.currentTimeMillis() - startTime;
-            double blocksPerSec = blocksToIndex / (elapsedMs / 1000.0);
-            log.info("Indexed {} blocks in {}.{}s ({} blocks/sec)", blocksToIndex, elapsedMs / 1000, String.format(Locale.ROOT, "%03d", elapsedMs % 1000), String.format(Locale.ROOT, "%.1f", blocksPerSec));
-        }
+        catchUpBlocksIndex();
         blocksIndex.setSteadyState(true);
         updateMempoolIndex();
         lastMempoolDiffMs = System.currentTimeMillis();
         publishTip();
+        initialized = true;
 
         String zmqEndpoint = Config.get().getCore().getZmqSequenceEndpoint();
         boolean autoDiscoveryAttempted = false;
@@ -224,6 +209,88 @@ public class BitcoindClient {
             } else {
                 log.warn("Polling bitcoind every {}s, for more responsive updates {}", pollSeconds, fix);
             }
+        }
+    }
+
+    /**
+     * Detects a reorg by comparing the last block written with Bitcoin Core's block at that height, and if it has been replaced, removes the
+     * replaced blocks and indexes the new ones. Synchronized with the other indexing, so a removal cannot interleave with blocks being written.
+     * @return true if a reorg was found
+     */
+    private synchronized boolean reindexReorgedBlocks() {
+        //compared against the last block written rather than the last tip: a poll that failed part-way through indexing leaves the tip ahead of it
+        Index.IndexedBlock indexedBlock = blocksIndex.getLastIndexedBlock();
+        if(indexedBlock != null) {
+            String blockhash = getBitcoindService().getBlockHash(indexedBlock.height());
+            if(!Arrays.equals(indexedBlock.hash(), Sha256Hash.wrap(blockhash).getBytes())) {
+                //the block at the marker has been replaced, so the reorg starts below it, at the highest recent block that still matches
+                int reorgStartHeight = indexedBlock.height() - 1;
+                for(; reorgStartHeight >= indexedBlock.height() - MAX_REORG_DEPTH; reorgStartHeight--) {
+                    String indexedBlockHash = recentBlocksMap.get(reorgStartHeight);
+                    String reorgBlockhash = getBitcoindService().getBlockHash(reorgStartHeight);
+                    if(indexedBlockHash == null || indexedBlockHash.equals(reorgBlockhash)) {
+                        break;
+                    }
+                }
+
+                int blocksReorged = indexedBlock.height() - reorgStartHeight;
+                String indexedHash = Sha256Hash.wrap(indexedBlock.hash()).toString();
+                String reorged = blocksReorged > 1 ? "last " + blocksReorged + " blocks" : "last block";
+                log.info("Reorg detected of " + reorged + ", block height " + indexedBlock.height() + " was " + indexedHash + " and now is " + blockhash);
+
+                //the marker keeps the hash of the block it now names, so a further reorg replacing that block is still detected
+                byte[] reorgStartHash = reorgStartHeight >= 0 ? Sha256Hash.wrap(getBitcoindService().getBlockHash(reorgStartHeight)).getBytes() : null;
+
+                Frigate.getEventBus().post(new BlockReorgSyncStart(reorgStartHeight));
+                blocksIndex.removeFromIndex(reorgStartHeight + 1, reorgStartHash);
+                //once the orphaned blocks are removed, subscriptions waiting for a rescan are released even if re-indexing fails part-way:
+                //their rescan covers the blocks indexed so far, and the rest arrive as new blocks when a later poll indexes them
+                try {
+                    updateBlocksIndex();
+                } finally {
+                    Frigate.getEventBus().post(new BlockReorgSyncComplete(reorgStartHeight));
+                }
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Rolls back blocks that no longer match Bitcoin Core, and indexes up to the tip. Synchronized with the other indexing, as the poll that
+     * detects reorgs is already scheduled.
+     */
+    private synchronized void catchUpBlocksIndex() {
+        blocksIndex.repairOrphanTweaks();
+
+        int markerHeight = blocksIndex.getLastBlockIndexed();
+        byte[] storedHash = blocksIndex.getLastBlockHash();
+        if(markerHeight > 0 && storedHash != null) {
+            String currentHashHex = getBitcoindService().getBlockHash(markerHeight);
+            byte[] currentHash = Sha256Hash.wrap(currentHashHex).getBytes();
+            if(!Arrays.equals(storedHash, currentHash)) {
+                int rollbackTo = Math.max(0, markerHeight - MAX_REORG_DEPTH);
+                log.info("Stored block hash at height {} does not match bitcoind - rolling back to height {} and re-indexing", markerHeight, rollbackTo);
+                blocksIndex.removeFromIndex(rollbackTo + 1, Sha256Hash.wrap(getBitcoindService().getBlockHash(rollbackTo)).getBytes());
+            }
+        }
+
+        int startHeight = blocksIndex.getLastBlockIndexed() + 1;
+        int endHeight = tip.height();
+        int blocksToIndex = endHeight - startHeight + 1;
+        if(blocksToIndex > 0) {
+            log.info("Indexing {} blocks ({} to {})...", blocksToIndex, startHeight, endHeight);
+        } else {
+            log.info("Block index is up to date");
+        }
+        long startTime = System.currentTimeMillis();
+        updateBlocksIndex();
+        if(blocksToIndex > 0) {
+            long elapsedMs = System.currentTimeMillis() - startTime;
+            double blocksPerSec = blocksToIndex / (elapsedMs / 1000.0);
+            log.info("Indexed {} blocks in {}.{}s ({} blocks/sec)", blocksToIndex, elapsedMs / 1000, String.format(Locale.ROOT, "%03d", elapsedMs % 1000), String.format(Locale.ROOT, "%.1f", blocksPerSec));
         }
     }
 
@@ -763,33 +830,13 @@ public class BitcoindClient {
                     }
                 }
 
-                if(lastBlock != null && tip != null) {
-                    String blockhash = getBitcoindService().getBlockHash(tip.height());
-                    if(!lastBlock.equals(blockhash)) {
-                        int reorgStartHeight = tip.height();
-                        for(; reorgStartHeight >= tip.height() - MAX_REORG_DEPTH; reorgStartHeight--) {
-                            String indexedBlockHash = recentBlocksMap.get(reorgStartHeight);
-                            String reorgBlockhash = getBitcoindService().getBlockHash(reorgStartHeight);
-                            if(indexedBlockHash == null || indexedBlockHash.equals(reorgBlockhash)) {
-                                break;
-                            }
-                        }
+                if(!initialized) {
+                    return;
+                }
 
-                        int blocksReorged = tip.height() - reorgStartHeight;
-                        if(blocksReorged > 1) {
-                            log.info("Reorg detected of last " + blocksReorged + " blocks, block height " + tip.height() + " was " + lastBlock + " and now is " + blockhash);
-                        } else {
-                            log.info("Reorg detected of last block, block height " + tip.height() + " was " + lastBlock + " and now is " + blockhash);
-                        }
-
-                        Frigate.getEventBus().post(new BlockReorgSyncStart(reorgStartHeight));
-                        blocksIndex.removeFromIndex(reorgStartHeight + 1);
-                        updateBlocksIndex();
-                        Frigate.getEventBus().post(new BlockReorgSyncComplete(reorgStartHeight));
-
-                        lastBlock = null;
-                        newBlock = true;
-                    }
+                if(lastBlock != null && reindexReorgedBlocks()) {
+                    lastBlock = null;
+                    newBlock = true;
                 }
 
                 BlockchainInfo blockchainInfo = getBitcoindService().getBlockchainInfo();

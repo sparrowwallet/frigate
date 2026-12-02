@@ -8,6 +8,7 @@ import com.sparrowwallet.drongo.silentpayments.SilentPaymentScanAddress;
 import com.sparrowwallet.drongo.wallet.BlockTransaction;
 import com.sparrowwallet.frigate.ConfigurationException;
 import com.sparrowwallet.frigate.Frigate;
+import com.sparrowwallet.frigate.TestFrigateHome;
 import com.sparrowwallet.frigate.SubscriptionStatus;
 import com.sparrowwallet.frigate.electrum.SilentPaymentsNotification;
 import com.sparrowwallet.frigate.electrum.SilentPaymentsSubscription;
@@ -34,9 +35,6 @@ import static org.junit.jupiter.api.Assertions.*;
 public class IndexResumeTest {
     private static final int START_HEIGHT = 709632;
 
-    //shared by the tests, as the path of the extension extracted under it is cached
-    @TempDir
-    static Path home;
     @TempDir
     Path tempDir;
 
@@ -47,7 +45,7 @@ public class IndexResumeTest {
     public void setUp() {
         //the index extracts the scanning extension under Frigate's home, so keep it out of the real one
         previousHome = System.getProperty(Frigate.APP_HOME_PROPERTY);
-        System.setProperty(Frigate.APP_HOME_PROPERTY, home.toString());
+        System.setProperty(Frigate.APP_HOME_PROPERTY, TestFrigateHome.get().toString());
         Config config = new Config();
         config.getDatabase().setUrl("jdbc:duckdb:" + tempDir.resolve("frigate.duckdb"));
         Config.setInstance(config);
@@ -126,6 +124,62 @@ public class IndexResumeTest {
 
         Config.get().getScan().setComputeBackend("AUTO");
         new Index(START_HEIGHT, false, 1000).close();
+    }
+
+    @Test
+    public void failedWriteLeavesNothingWritten() throws Exception {
+        Index index = new Index(START_HEIGHT, false, 1000);
+        try {
+            index.addToIndex(969302, Sha256Hash.ZERO_HASH.getBytes(), block(969302, 1));
+
+            //the second transaction cannot be read, so the block's write fails after the first was appended
+            Map<BlockTransaction, byte[]> transactions = new java.util.LinkedHashMap<>(block(969303, 2));
+            transactions.put(new BlockTransaction(Sha256Hash.of(new byte[] {3}), 969303, null, 0L, null, null), new byte[33]);
+            assertThrows(RuntimeException.class, () -> index.addToIndex(969303, Sha256Hash.of(new byte[] {1}).getBytes(), transactions));
+
+            assertEquals(969302, index.getLastBlockIndexed());
+            assertArrayEquals(Sha256Hash.ZERO_HASH.getBytes(), index.getLastBlockHash());
+        } finally {
+            index.close();
+        }
+        assertEquals(List.of(969302), getTweakHeights());
+    }
+
+    @Test
+    public void removalAboveTheMarkerDoesNotRaiseIt() throws Exception {
+        Index index = new Index(START_HEIGHT, false, 1000);
+        try {
+            index.addToIndex(969302, Sha256Hash.ZERO_HASH.getBytes(), block(969302, 1));
+            index.removeFromIndex(969310, Sha256Hash.of(new byte[] {9}).getBytes());
+            assertEquals(969302, index.getLastBlockIndexed());
+            assertArrayEquals(Sha256Hash.ZERO_HASH.getBytes(), index.getLastBlockHash());
+            assertEquals(969302, index.getLastIndexedBlock().height());
+
+            //a removal at or below the marker lowers it, naming the block below with the hash given
+            byte[] hash = Sha256Hash.of(new byte[] {1}).getBytes();
+            index.removeFromIndex(969302, hash);
+            assertEquals(969301, index.getLastIndexedBlock().height());
+            assertArrayEquals(hash, index.getLastIndexedBlock().hash());
+
+            //an unknown hash turns off the hash checks until the next block is written
+            index.removeFromIndex(969301, null);
+            assertEquals(969300, index.getLastBlockIndexed());
+            assertNull(index.getLastIndexedBlock());
+        } finally {
+            index.close();
+        }
+        assertEquals(List.of(), getTweakHeights());
+    }
+
+    private List<Integer> getTweakHeights() throws Exception {
+        List<Integer> heights = new java.util.ArrayList<>();
+        try(Connection connection = DriverManager.getConnection(Config.get().getDatabase().getUrl()); Statement statement = connection.createStatement();
+            java.sql.ResultSet resultSet = statement.executeQuery("SELECT height FROM tweak ORDER BY height")) {
+            while(resultSet.next()) {
+                heights.add(resultSet.getInt(1));
+            }
+        }
+        return heights;
     }
 
     private static class SubscribedStatus implements SubscriptionStatus {
