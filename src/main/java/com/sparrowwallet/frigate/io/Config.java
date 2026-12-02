@@ -198,7 +198,10 @@ public class Config {
         try(InputStream is = Config.class.getResourceAsStream("/config.toml.default")) {
             if(is != null) {
                 Storage.createOwnerOnlyFile(tomlFile);
-                Files.copy(is, tomlFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                //written into the file just created, as replacing it would recreate it with default permissions, and it can hold RPC credentials
+                try(OutputStream os = new FileOutputStream(tomlFile)) {
+                    is.transferTo(os);
+                }
             }
         } catch(IOException e) {
             log.error("Error writing default config", e);
