@@ -140,6 +140,14 @@ public class RequestHandlerTest {
         return new SilentPaymentsNotification(new SilentPaymentsSubscription(address.toString(), new Integer[] {0}, 0), 1.0, new ArrayList<>(history));
     }
 
+    /** A notification from a scan of the given subscription, made at the given height, which is cancelled if the scan is. */
+    private static SilentPaymentsNotification scanNotification(SilentPaymentAddressSubscription subscription, int entries, int height) {
+        List<SilentPaymentsTxEntry> history = IntStream.range(0, entries)
+                .mapToObj(i -> new SilentPaymentsTxEntry(height, String.format("%064x", height * 100_000 + i), "02" + String.format("%064x", i))).toList();
+        return new SilentPaymentsNotification(new SilentPaymentsSubscription(subscription.getAddress().toString(), new Integer[] {0}, subscription.getStartHeight()), 1.0,
+                new ArrayList<>(history), subscription.captureScanCancellation());
+    }
+
     /**
      * Stops the client reading and blocks the session's notification writer. The client's reader may already be inside a read,
      * which consumes one more message before the pause takes effect, so two large notifications are sent: the first is consumed
@@ -304,6 +312,99 @@ public class RequestHandlerTest {
 
         response = client.request("blockchain.silentpayments.subscribe", SCAN_PRIVATE_KEY, SPEND_PUBLIC_KEY, 0, labels.subList(0, 15));
         assertEquals(16, response.path("result").path("labels").size());
+    }
+
+    @Test
+    public void queuedNotificationsOfReplacedSubscriptionAreNotDeliveredAfterResubscribeResponse() throws Exception {
+        connect(false, 4096);
+        client.request("blockchain.silentpayments.subscribe", SCAN_PRIVATE_KEY, SPEND_PUBLIC_KEY);
+        SilentPaymentAddressSubscription first = handler.getSilentPaymentsAddressSubscription(scanAddress().toString());
+        assertTrue(first.isActive());
+        stallClientWithQueue(first);
+
+        //the client subscribes again, as when it has cleared its cache, and its response waits behind the stalled write
+        int id = client.send("blockchain.silentpayments.subscribe", SCAN_PRIVATE_KEY, SPEND_PUBLIC_KEY);
+        await(() -> handler.getSilentPaymentsAddressSubscription(scanAddress().toString()) != first, "subscription to be replaced");
+        client.resumeReading();
+        client.awaitResponse(id);
+        await(() -> handler.getNotifierQueueDepth() == 0, "notifier queue to drain");
+        //writes to the client are serialized, so a notification still being written arrives before this response
+        client.request("server.ping");
+
+        List<JsonNode> received = client.getReceived();
+        int response = indexOfResponse(received, id);
+        //the notification already being written when the client subscribed again precedes the response; none follows it
+        assertTrue(received.subList(response + 1, received.size()).stream().noneMatch(message -> message.has("method")), received.subList(response, received.size()).toString());
+    }
+
+    @Test
+    public void queuedNotificationsAreDeliveredAfterReorg() throws Exception {
+        connect(false, 4096);
+        client.request("blockchain.silentpayments.subscribe", SCAN_PRIVATE_KEY, SPEND_PUBLIC_KEY);
+        SilentPaymentAddressSubscription subscription = handler.getSilentPaymentsAddressSubscription(scanAddress().toString());
+        stallClientWithQueue(subscription);
+
+        //the reorg cancels the scans that produced the queued notifications, but they were already recorded as sent, so must still be written
+        handler.blockReorgSyncStart(new BlockReorgSyncStart(200));
+        client.resumeReading();
+        await(() -> handler.getNotifierQueueDepth() == 0, "notifier queue to drain");
+        client.request("server.ping");
+        assertEquals(7, client.getReceived().stream().filter(message -> message.has("method")).count());
+    }
+
+    /**
+     * Has the client stop reading after the next message, so the notifier stalls writing the second of two large notifications, with five
+     * small ones from the subscription's scans queued behind it.
+     */
+    private void stallClientWithQueue(SilentPaymentAddressSubscription subscription) throws InterruptedException {
+        client.pauseReading();
+        handler.notifySilentPayments(scanNotification(subscription, 50_000, 100));
+        handler.notifySilentPayments(scanNotification(subscription, 50_000, 100));
+        for(int i = 0; i < 5; i++) {
+            handler.notifySilentPayments(scanNotification(subscription, 1, 101 + i));
+        }
+        await(() -> handler.getNotifierQueueDepth() == 5, "small notifications to queue behind the stalled write");
+    }
+
+    private static int indexOfResponse(List<JsonNode> received, int id) {
+        for(int i = 0; i < received.size(); i++) {
+            if(id == received.get(i).path("id").asInt(-1)) {
+                return i;
+            }
+        }
+        throw new AssertionError("No response for request " + id);
+    }
+
+    @Test
+    public void notificationOfCancelledScanIsNotRecordedAgainstReplacingSubscription() throws Exception {
+        connect(false, 0);
+        SilentPaymentAddressSubscription first = handler.subscribeSilentPaymentsAddress(scanAddress(), Set.of(0), 100);
+        first.setActive(true);
+        SilentPaymentsNotification late = scanNotification(first, 1, 0);
+
+        SilentPaymentAddressSubscription second = handler.subscribeSilentPaymentsAddress(scanAddress(), Set.of(0), 100);
+        second.setActive(true);
+        handler.notifySilentPayments(late);
+
+        //otherwise the replacing subscription's own scan would treat the mempool transaction as already sent
+        assertTrue(second.getMempoolTxids().isEmpty());
+        assertNull(client.pollNotification(200, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    public void notificationOfScanCancelledByReorgDoesNotRaiseHighestHeight() throws Exception {
+        connect(false, 0);
+        SilentPaymentAddressSubscription subscription = handler.subscribeSilentPaymentsAddress(scanAddress(), Set.of(0), 100);
+        subscription.setActive(true);
+        assertNull(subscription.takeHeldUpdatesOrComplete(subscription.captureScanCancellation()));
+        SilentPaymentsNotification orphaned = scanNotification(subscription, 1, 210);
+
+        handler.blockReorgSyncStart(new BlockReorgSyncStart(200));
+        handler.notifySilentPayments(orphaned);
+
+        //so the replacement blocks from height 200 are still scanned when they are indexed
+        assertEquals(0, subscription.getHighestBlockHeight());
+        assertNull(client.pollNotification(200, TimeUnit.MILLISECONDS));
     }
 
     @Test

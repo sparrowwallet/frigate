@@ -559,19 +559,24 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
      * @return the new subscription
      */
     public SilentPaymentAddressSubscription subscribeSilentPaymentsAddress(SilentPaymentScanAddress silentPaymentsScanAddress, Set<Integer> labelSet, int startHeight) {
-        SilentPaymentAddressSubscription previous = silentPaymentsAddressesSubscribed.get(silentPaymentsScanAddress.toString());
-        if(previous != null) {
-            previous.invalidateInFlightScans();
+        //under the notification lock, so a notification from a cancelled scan is either recorded before the replacement or dropped
+        synchronized(silentPaymentsNotificationLock) {
+            SilentPaymentAddressSubscription previous = silentPaymentsAddressesSubscribed.get(silentPaymentsScanAddress.toString());
+            if(previous != null) {
+                previous.invalidateInFlightScans();
+            }
+            SilentPaymentAddressSubscription subscription = new SilentPaymentAddressSubscription(silentPaymentsScanAddress, labelSet, startHeight);
+            silentPaymentsAddressesSubscribed.put(silentPaymentsScanAddress.toString(), subscription);
+            return subscription;
         }
-        SilentPaymentAddressSubscription subscription = new SilentPaymentAddressSubscription(silentPaymentsScanAddress, labelSet, startHeight);
-        silentPaymentsAddressesSubscribed.put(silentPaymentsScanAddress.toString(), subscription);
-        return subscription;
     }
 
     public void unsubscribeSilentPaymentsAddress(SilentPaymentScanAddress silentPaymentsScanAddress) {
-        SilentPaymentAddressSubscription previous = silentPaymentsAddressesSubscribed.remove(silentPaymentsScanAddress.toString());
-        if(previous != null) {
-            previous.invalidateInFlightScans();
+        synchronized(silentPaymentsNotificationLock) {
+            SilentPaymentAddressSubscription previous = silentPaymentsAddressesSubscribed.remove(silentPaymentsScanAddress.toString());
+            if(previous != null) {
+                previous.invalidateInFlightScans();
+            }
         }
     }
 
@@ -648,6 +653,10 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
         }
 
         synchronized(silentPaymentsNotificationLock) {
+            //a cancelled scan's results belong to a subscription since replaced, removed or reorged, and must not be recorded against the current one
+            if(notification.isCancelled()) {
+                return;
+            }
             SilentPaymentAddressSubscription subscription = silentPaymentsAddressesSubscribed.get(notification.subscription().address());
             if(subscription == null || !subscription.isActive()) {
                 return;
@@ -658,7 +667,24 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
             List<SilentPaymentsTxEntry> deliverable = notification.history().stream()
                     .filter(txEntry -> txEntry.height <= 0 || !subscription.getMempoolTxids().contains(Sha256Hash.wrap(txEntry.tx_hash))).toList();
 
-            notifier.notify(() -> notificationService.notifySilentPayments(notification.subscription(), notification.progress(), deliverable));
+            notifier.notify(() -> deliverSilentPayments(subscription, notification, deliverable));
+        }
+    }
+
+    /**
+     * Writes a queued notification unless the subscription it was recorded against has since been replaced or removed. A reorg also cancels
+     * scans, but of a subscription that stays in use and has already recorded this notification as sent, so it must still be written.
+     * Checked holding the write lock: a re-subscribe replaces the subscription before its response is written, so a notification is either
+     * written before that response or not at all.
+     */
+    private void deliverSilentPayments(SilentPaymentAddressSubscription subscription, SilentPaymentsNotification notification, List<SilentPaymentsTxEntry> deliverable) {
+        writeLock.lock();
+        try {
+            if(silentPaymentsAddressesSubscribed.get(notification.subscription().address()) == subscription) {
+                notificationService.notifySilentPayments(notification.subscription(), notification.progress(), deliverable);
+            }
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -684,11 +710,14 @@ public class RequestHandler implements Runnable, SubscriptionStatus, HeadersDisp
     @Subscribe
     public void blockReorgSyncStart(BlockReorgSyncStart event) {
         int reorgPoint = event.reorgStartHeight() - 1;
-        for(SilentPaymentAddressSubscription subscription : silentPaymentsAddressesSubscribed.values()) {
-            subscription.invalidateInFlightScans();
-            subscription.accumulateMinBlockHeight(reorgPoint);
-            if(subscription.isActive() && !subscription.isHistoricalComplete()) {
-                subscription.markPendingHistoricalRescan();
+        //under the notification lock, so a notification from a scan this cancels cannot raise the highest height again after it is lowered
+        synchronized(silentPaymentsNotificationLock) {
+            for(SilentPaymentAddressSubscription subscription : silentPaymentsAddressesSubscribed.values()) {
+                subscription.invalidateInFlightScans();
+                subscription.accumulateMinBlockHeight(reorgPoint);
+                if(subscription.isActive() && !subscription.isHistoricalComplete()) {
+                    subscription.markPendingHistoricalRescan();
+                }
             }
         }
     }

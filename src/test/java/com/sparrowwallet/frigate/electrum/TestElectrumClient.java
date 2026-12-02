@@ -28,6 +28,7 @@ public class TestElectrumClient implements Closeable {
     private final PrintWriter out;
     private final BlockingQueue<JsonNode> responses = new LinkedBlockingQueue<>();
     private final BlockingQueue<JsonNode> notifications = new LinkedBlockingQueue<>();
+    private final List<JsonNode> received = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicInteger nextId = new AtomicInteger(1);
     private final CountDownLatch disconnected = new CountDownLatch(1);
     private volatile CountDownLatch resumeReading;
@@ -45,6 +46,11 @@ public class TestElectrumClient implements Closeable {
         socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
         this.out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
         Thread.ofVirtual().name("TestElectrumClientReader").start(this::readLoop);
+    }
+
+    /** @return every message received so far, responses and notifications, in the order they arrived */
+    public List<JsonNode> getReceived() {
+        return List.copyOf(received);
     }
 
     /** Sends a request and waits for its response. */
@@ -179,6 +185,7 @@ public class TestElectrumClient implements Closeable {
                     break;
                 }
                 JsonNode message = MAPPER.readTree(line);
+                received.add(message);
                 if(!message.isArray() && message.has("method")) {
                     notifications.add(message);
                 } else {

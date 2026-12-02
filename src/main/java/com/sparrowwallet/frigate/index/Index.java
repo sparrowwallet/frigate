@@ -501,11 +501,11 @@ public class Index {
                                     while((entry = queue.poll()) != null) {
                                         history.add(entry);
                                         if(history.size() >= HISTORY_PAGE_SIZE) {
-                                            SubscriptionStatus.notifySilentPayments(subscriptionStatusRef, new SilentPaymentsNotification(subscription, progress, new ArrayList<>(history)));
+                                            SubscriptionStatus.notifySilentPayments(subscriptionStatusRef, new SilentPaymentsNotification(subscription, progress, new ArrayList<>(history), cancelled));
                                             history.clear();
                                         }
                                     }
-                                    SubscriptionStatus.notifySilentPayments(subscriptionStatusRef, new SilentPaymentsNotification(subscription, progress, new ArrayList<>(history)));
+                                    SubscriptionStatus.notifySilentPayments(subscriptionStatusRef, new SilentPaymentsNotification(subscription, progress, new ArrayList<>(history), cancelled));
                                     history.clear();
                                 } catch(Exception e) {
                                     log.error("Error getting query progress", e);

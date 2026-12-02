@@ -106,7 +106,7 @@ public class IndexQuerier {
 
                 if(!cancelled.getAsBoolean()) {
                     SubscriptionStatus.notifySilentPayments(subscriptionStatusRef,
-                            new SilentPaymentsNotification(notificationSubscription, PROGRESS_COMPLETE, new ArrayList<>(history)));
+                            new SilentPaymentsNotification(notificationSubscription, PROGRESS_COMPLETE, new ArrayList<>(history), cancelled));
                     scanHeldUpdates(scanAddress, subscription, subscriptionStatusRef, notificationSubscription, cancelled);
                     if(metrics != null) {
                         metrics.record(history.size(), scanDurationMillis);
@@ -189,7 +189,7 @@ public class IndexQuerier {
     private static void notifyLive(List<SilentPaymentsTxEntry> history, WeakReference<SubscriptionStatus> subscriptionStatusRef,
                                    SilentPaymentsSubscription notificationSubscription, BooleanSupplier cancelled) {
         if(!cancelled.getAsBoolean() && !history.isEmpty()) {
-            SubscriptionStatus.notifySilentPayments(subscriptionStatusRef, new SilentPaymentsNotification(notificationSubscription, PROGRESS_COMPLETE, new ArrayList<>(history)));
+            SubscriptionStatus.notifySilentPayments(subscriptionStatusRef, new SilentPaymentsNotification(notificationSubscription, PROGRESS_COMPLETE, new ArrayList<>(history), cancelled));
         }
     }
 
