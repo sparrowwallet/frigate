@@ -36,6 +36,7 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 public class BitcoindClient {
     private static final Logger log = LoggerFactory.getLogger(BitcoindClient.class);
@@ -675,14 +676,19 @@ public class BitcoindClient {
                     processSeqEvent(next, spentScriptPubKeys, eligibleTransactions, removedTxids, hexFormat);
                 }
 
-                //add before remove: if a txid somehow ended up in both batches (it shouldn't - see processSeqEvent), the net result is "absent", correct for an A-then-R
-                if(!eligibleTransactions.isEmpty()) {
-                    mempoolIndex.addToIndex(0, null, eligibleTransactions);
-                    eligibleTransactions.clear();
-                }
+                //a txid removed and then added again in this batch is in both, and the delete removes its old row before the insert adds the
+                //new one; one added and then removed is in neither, as processSeqEvent drops the pending insert when the removal arrives
+                Set<Sha256Hash> addedTxids = eligibleTransactions.keySet().stream().map(BlockTransaction::getHash).collect(Collectors.toSet());
+                //one known again but not added by this batch was re-added by the poll thread's diff since the removal: its delete is skipped to
+                //keep the new row, which can leave the old one beside it until the transaction leaves the mempool
+                removedTxids.removeIf(txid -> mempoolTxIds.contains(txid) && !addedTxids.contains(txid));
                 if(!removedTxids.isEmpty()) {
                     mempoolIndex.removeFromIndex(removedTxids);
                     removedTxids.clear();
+                }
+                if(!eligibleTransactions.isEmpty()) {
+                    mempoolIndex.addToIndex(0, null, eligibleTransactions);
+                    eligibleTransactions.clear();
                 }
                 spentScriptPubKeys.clear();
             } catch(InterruptedException e) {
