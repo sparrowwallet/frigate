@@ -13,7 +13,6 @@ public class ScanProgress {
     private static final int PROGRESS_BAR_WIDTH = 50;
     public static final double SCAN_PROGRESS_COMPLETE = 1.0;
 
-    private final String address;
     private final boolean canComplete;
     private final boolean showProgress;
     private final List<SilentPaymentsTxEntry> results = new ArrayList<>();
@@ -22,8 +21,7 @@ public class ScanProgress {
     private volatile boolean isInitialComplete = false;
     private final Object completionLock = new Object();
 
-    public ScanProgress(String address, boolean canComplete, boolean showProgress) {
-        this.address = address;
+    public ScanProgress(boolean canComplete, boolean showProgress) {
         this.canComplete = canComplete;
         this.showProgress = showProgress;
     }
@@ -84,16 +82,18 @@ public class ScanProgress {
         return isComplete;
     }
 
+    /**
+     * Not filtered by address: the CLI makes one subscription per connection, so every notification is for it, and this is registered before
+     * the subscribe response gives the address, so that notifications following straight after it are not missed.
+     */
     @Subscribe
     public void silentPaymentsNotification(SilentPaymentsNotification notification) {
-        if(notification.subscription().address().equals(address)) {
-            updateProgressBar(notification);
+        updateProgressBar(notification);
 
-            if(notification.progress() == SCAN_PROGRESS_COMPLETE && canComplete) {
-                synchronized(completionLock) {
-                    isComplete = true;
-                    completionLock.notifyAll();
-                }
+        if(notification.progress() == SCAN_PROGRESS_COMPLETE && canComplete) {
+            synchronized(completionLock) {
+                isComplete = true;
+                completionLock.notifyAll();
             }
         }
     }

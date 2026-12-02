@@ -93,18 +93,20 @@ public class FrigateCli implements Thread.UncaughtExceptionHandler {
         JsonRpcClient jsonRpcClient = new JsonRpcClient(getTransport());
         ElectrumClientService electrumClientService = jsonRpcClient.onDemand(ElectrumClientService.class);
         electrumClientService.getServerVersion(APP_NAME, ElectrumServerService.MIN_VERSION.get());
-        SilentPaymentsSubscription subscription = electrumClientService.subscribeSilentPayments(scanPrivateKey, spendPublicKey, start, labels);
 
+        //registered before subscribing, as the server may send notifications as soon as it has responded
+        ScanProgress scanProgress = new ScanProgress(!follow, !quiet);
+        getEventBus().register(scanProgress);
         try {
-            ScanProgress scanProgress = new ScanProgress(subscription.address(), !follow, !quiet);
-            getEventBus().register(scanProgress);
+            SilentPaymentsSubscription subscription = electrumClientService.subscribeSilentPayments(scanPrivateKey, spendPublicKey, start, labels);
             if(!quiet) {
                 System.out.println("Scanning address " + subscription.address() + "...");
             }
             scanProgress.waitForCompletion();
-            getEventBus().unregister(scanProgress);
-        } catch (InterruptedException e) {
+        } catch(InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            getEventBus().unregister(scanProgress);
         }
     }
 
