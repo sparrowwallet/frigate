@@ -36,7 +36,8 @@ public class ScalingDbManager extends AbstractDbManager {
             throw new SQLException("Connection manager is shutting down");
         }
 
-        int ind = index.getAndIncrement() % readPools.size();
+        //floorMod, as the counter wraps to negative after Integer.MAX_VALUE reads
+        int ind = Math.floorMod(index.getAndIncrement(), readPools.size());
         DuckDBReadPool pool = readPools.get(ind);
         Connection conn = null;
         try {
