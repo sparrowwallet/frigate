@@ -962,12 +962,21 @@ public class BitcoindClient {
 
     private void addtoScriptPubKeyCache(Sha256Hash txid, int outputIndex, byte[] scriptPubKeyBytes) {
         HashIndex hashIndex = new HashIndex(txid, outputIndex);
-        //Only cache if the length of the field matches one of the valid
-        if(getValidScriptType(scriptPubKeyBytes) != null) {
+        //only the scripts silent payments use are kept: the eligible input types, and segwit v2+ outputs, whose spending makes a transaction
+        //ineligible and which must therefore be recognised when a spent output is read back
+        if(getValidScriptType(scriptPubKeyBytes) != null || isWitnessV2OrHigher(scriptPubKeyBytes)) {
             scriptPubKeyCache.put(hashIndex, scriptPubKeyBytes);
         } else {
             scriptPubKeyCache.put(hashIndex, new byte[0]);
         }
+    }
+
+    /**
+     * The witness program rule BIP-352 uses: a version of 2 to 16 followed by a single push of the rest, 4 to 42 bytes in all.
+     */
+    private static boolean isWitnessV2OrHigher(byte[] scriptPubKey) {
+        return scriptPubKey != null && scriptPubKey.length >= 4 && scriptPubKey.length <= 42 && scriptPubKey[0] >= ScriptOpCodes.OP_2
+                && scriptPubKey[0] <= ScriptOpCodes.OP_16 && scriptPubKey[1] + 2 == scriptPubKey.length;
     }
 
     private static boolean containsTaprootOutput(Transaction tx) {
