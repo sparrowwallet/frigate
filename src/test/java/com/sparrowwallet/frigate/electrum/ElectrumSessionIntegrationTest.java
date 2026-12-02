@@ -255,8 +255,8 @@ public class ElectrumSessionIntegrationTest {
                 }
             });
             writer.join(java.time.Duration.ofSeconds(10));
-            //past the server's drain deadline, so the session has closed before the client reads
-            Thread.sleep(3000);
+            //the session closes after the server's drain deadline, before the client reads
+            await(() -> server.getConnectionGate().getConnectionCount() == 0, "session to close");
 
             BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
             JsonNode error = new ObjectMapper().readTree(in.readLine());
@@ -627,9 +627,9 @@ public class ElectrumSessionIntegrationTest {
         try {
             Config.get().getServer().setHealthStatsEnabled(health);
             Config.get().getScan().setMetricsEnabled(usage);
-            startServer(runnable -> runnable.setStatsIntervals(java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(1)));
+            startServer(runnable -> runnable.setStatsIntervals(java.time.Duration.ofMillis(200), java.time.Duration.ofMillis(200)));
             TestElectrumClient client = connectClient();
-            Thread.sleep(2500);
+            Thread.sleep(600);
             client.close();
             return appender.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
                     .filter(message -> message.startsWith("Server health") || message.startsWith("Aggregate server stats")).toList();
@@ -682,7 +682,8 @@ public class ElectrumSessionIntegrationTest {
         Config.get().getLimits().setSessionTimeoutSeconds(1);
         TestElectrumClient client = connectClient();
 
-        for(int i = 0; i < 8; i++) {
+        //pings over longer than the timeout, each within it
+        for(int i = 0; i < 5; i++) {
             Thread.sleep(300);
             JsonNode pong = client.request("server.ping");
             assertTrue(pong.has("result") && pong.get("result").isNull(), pong.toString());
@@ -698,7 +699,7 @@ public class ElectrumSessionIntegrationTest {
 
         //a request delivered in pieces over longer than the timeout, each piece arriving within it
         String request = "{\"jsonrpc\":\"2.0\",\"id\":96,\"method\":\"blockchain.scripthash.get_history\",\"params\":[\"" + scriptHash(0) + "\"]}";
-        int pieceLength = request.length() / 8 + 1;
+        int pieceLength = request.length() / 5 + 1;
         for(int i = 0; i < request.length(); i += pieceLength) {
             client.sendPartial(request.substring(i, Math.min(i + pieceLength, request.length())));
             Thread.sleep(300);

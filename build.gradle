@@ -45,6 +45,8 @@ dependencies {
 
 test {
     useJUnitPlatform()
+    //test classes run in separate JVMs, each using its own temporary directories and ephemeral ports
+    maxParallelForks = Math.max(1, Runtime.runtime.availableProcessors().intdiv(2))
 }
 
 application {
